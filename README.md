@@ -1,93 +1,189 @@
-# nlp_chatbot
+# NLP Chatbot
 
+A retrieval-augmented generation (RAG) chatbot API. It ingests `.txt` documents into a local
+[ChromaDB](https://www.trychroma.com/) vector store, retrieves the most relevant chunks for a
+question, and generates an answer with a local [Ollama](https://ollama.com/) model.
 
-
-## Getting started
-
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+## Architecture
 
 ```
-cd existing_repo
-git remote add origin https://gitlab.rlp.net/werners/nlp_chatbot.git
-git branch -M main
-git push -uf origin main
+.txt files (data/) --> /ingest --> chunk + embed --> ChromaDB (chroma_db/)
+                                                          |
+question --> /ask -----------------------------> retrieve top-k chunks
+                                                          |
+                                          build prompt --> Ollama --> answer
 ```
 
-## Integrate with your tools
+- **Vector store**: ChromaDB `PersistentClient`, stored on disk in `chroma_db/` (Chroma's built-in
+  embedding function is used, no separate embedding model to manage).
+- **LLM**: Ollama, called over HTTP at `/api/generate`.
+- **Web framework**: FastAPI, served by Uvicorn.
 
-* [Set up project integrations](https://gitlab.rlp.net/werners/nlp_chatbot/-/settings/integrations)
+## Requirements
 
-## Collaborate with your team
+- Python 3.11+
+- [Ollama](https://ollama.com/) installed and running locally
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+## Setup
 
-## Test and Deploy
+1. Create and activate a virtual environment:
 
-Use the built-in continuous integration in GitLab.
+   ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate
+   ```
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+2. Install dependencies:
 
-***
+   ```bash
+   pip install -r requirements.txt
+   ```
 
-# Editing this README
+3. Start Ollama and pull the model (default model is `llama3.2`):
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+   ```bash
+   ollama serve
+   ollama pull llama3.2
+   ```
 
-## Suggestions for a good README
+4. Add your source documents as `.txt` files under `data/` (a few sample FAQ files are already
+   there: `faq_account.txt`, `faq_hours.txt`, `faq_refunds.txt`, `faq_shipping.txt`).
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+## Running the server
 
-## Name
-Choose a self-explaining name for your project.
+```bash
+uvicorn app.main:app --reload
+```
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+The API is now available at `http://127.0.0.1:8000`. Interactive docs (Swagger UI) are
+auto-generated by FastAPI at `http://127.0.0.1:8000/docs`.
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+Then, before asking any questions, ingest your documents once:
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+```bash
+curl -X POST http://127.0.0.1:8000/ingest
+```
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+Re-run `/ingest` any time you add or change files in `data/` — it upserts, so existing chunks are
+overwritten by id.
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+## Configuration
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+All settings are environment variables prefixed with `CHATBOT_`, defined in `app/config.py`.
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+| Variable                    | Default                  | Description                                      |
+|-----------------------------|---------------------------|---------------------------------------------------|
+| `CHATBOT_DATA_DIR`          | `./data`                  | Folder scanned for `.txt` files on `/ingest`      |
+| `CHATBOT_DB_DIR`            | `./chroma_db`             | Chroma persistent storage directory                |
+| `CHATBOT_COLLECTION_NAME`   | `chroma_db`               | Chroma collection name                             |
+| `CHATBOT_CHUNK_SIZE`        | `300`                     | Characters per chunk when splitting documents      |
+| `CHATBOT_CHUNK_OVERLAP`     | `50`                      | Character overlap between consecutive chunks       |
+| `CHATBOT_DEFAULT_K`         | `2`                       | Default number of chunks retrieved per question    |
+| `CHATBOT_OLLAMA_HOST`       | `http://localhost:11434`  | Ollama server URL                                  |
+| `CHATBOT_OLLAMA_MODEL`      | `llama3.2`                | Ollama model used for generation                   |
+| `CHATBOT_OLLAMA_TIMEOUT`    | `60.0`                    | Timeout (seconds) for the Ollama request           |
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+Example: point the app at a different Ollama model without editing code:
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+```bash
+CHATBOT_OLLAMA_MODEL=llama3.1 uvicorn app.main:app --reload
+```
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+## API Reference
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+### `GET /health`
 
-## License
-For open source projects, say how it is licensed.
+Liveness check.
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+**Response `200`**
+```json
+{ "status": "ok" }
+```
+
+---
+
+### `POST /ingest`
+
+Loads every `.txt` file from the configured data directory, splits each into overlapping
+character chunks, and upserts them into the Chroma collection.
+
+**Request body**: none
+
+**Response `200`**
+```json
+{
+  "status": "success",
+  "documents": 4,
+  "chunks": 12
+}
+```
+
+**Errors**
+- `404` — no `.txt` files found in the data directory.
+
+**Example**
+```bash
+curl -X POST http://127.0.0.1:8000/ingest
+```
+
+---
+
+### `POST /ask`
+
+Retrieves the top-k relevant chunks for a question and generates an answer from them via Ollama.
+
+**Request body**
+
+| Field      | Type   | Required | Constraints        | Description                          |
+|------------|--------|----------|---------------------|---------------------------------------|
+| `question` | string | yes      | min length 1        | The user's question                   |
+| `k`        | int    | no       | `1 <= k <= 20`, default `2` | Number of chunks to retrieve   |
+
+```json
+{
+  "question": "What are your shipping times?",
+  "k": 3
+}
+```
+
+**Response `200`**
+```json
+{
+  "question": "What are your shipping times?",
+  "answer": "Standard shipping takes 3-5 business days...",
+  "prompt": "Answer the user's question using ONLY the context below.\nContext:\n- ...\n\nQuestion: What are your shipping times?\nAnswer:",
+  "sources": [
+    { "text": "Standard shipping takes 3-5 business days.", "source": "faq_shipping.txt", "distance": 0.12 }
+  ]
+}
+```
+
+**Errors**
+- `400` — the collection is empty (call `/ingest` first).
+- `502` — Ollama could not be reached, or the model isn't pulled.
+
+**Example**
+```bash
+curl -X POST http://127.0.0.1:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What are your shipping times?", "k": 3}'
+```
+
+## Typical workflow
+
+```bash
+# 1. Start Ollama (separate terminal)
+ollama serve
+
+# 2. Start the API
+source .venv/bin/activate
+uvicorn app.main:app --reload
+
+# 3. Ingest documents (once, or after data/ changes)
+curl -X POST http://127.0.0.1:8000/ingest
+
+# 4. Ask questions
+curl -X POST http://127.0.0.1:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What are your opening hours?"}'
+```
