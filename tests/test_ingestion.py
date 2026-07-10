@@ -1,0 +1,102 @@
+from unittest.mock import patch
+
+from app.services import ingestion
+
+
+class FakeCollection:
+    def __init__(self, n: int = 0):
+        self._n = n
+
+    def count(self) -> int:
+        return self._n
+
+
+def test_load_all_documents_uses_web_sources_when_available(tmp_path, monkeypatch):
+    sources_file = tmp_path / "sources.yaml"
+    sources_file.write_text("sources:\n  - https://example.com/a\n")
+    monkeypatch.setattr(ingestion.settings, "data_sources_file", sources_file)
+
+    fake_docs = [{"id": "a", "text": "hello", "source": "https://example.com/a"}]
+    with patch("app.services.ingestion.crawl_web_documents", return_value=fake_docs) as mock_crawl:
+        docs = ingestion.load_all_documents(tmp_path)
+
+    mock_crawl.assert_called_once()
+    assert mock_crawl.call_args[0][0] == ["https://example.com/a"]
+    assert docs == fake_docs
+
+
+def test_load_all_documents_falls_back_to_local_when_all_sources_fail(tmp_path, monkeypatch):
+    sources_file = tmp_path / "sources.yaml"
+    sources_file.write_text("sources:\n  - https://example.com/a\n")
+    monkeypatch.setattr(ingestion.settings, "data_sources_file", sources_file)
+
+    (tmp_path / "faq.txt").write_text("Local fallback content.")
+
+    with patch("app.services.ingestion.crawl_web_documents", return_value=[]):
+        docs = ingestion.load_all_documents(tmp_path)
+
+    assert len(docs) == 1
+    assert docs[0]["source"] == "faq.txt"
+
+
+def test_load_all_documents_falls_back_when_no_urls_configured(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingestion.settings, "data_sources_file", tmp_path / "missing.yaml")
+    (tmp_path / "faq.txt").write_text("Local fallback content.")
+
+    docs = ingestion.load_all_documents(tmp_path)
+
+    assert len(docs) == 1
+    assert docs[0]["source"] == "faq.txt"
+
+
+def test_chunk_text_produces_overlapping_chunks():
+    text = "a" * 700
+    chunks = ingestion.chunk_text(text, chunk_size=300, overlap=50)
+    assert len(chunks) == 3
+    assert chunks[0] == "a" * 300
+
+
+def test_run_ingestion_end_to_end_with_real_chroma(tmp_path, monkeypatch):
+    import chromadb
+
+    monkeypatch.setattr(ingestion.settings, "data_sources_file", tmp_path / "missing.yaml")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "faq.txt").write_text("Refunds are available within 30 days of purchase.")
+
+    client = chromadb.PersistentClient(path=str(tmp_path / "chroma_db"))
+    collection = client.get_or_create_collection(name="test", metadata={"hnsw:space": "cosine"})
+
+    result = ingestion.run_ingestion(collection, data_dir)
+
+    assert result.documents == 1
+    assert result.chunks == collection.count()
+    assert result.chunks > 0
+
+    hits = collection.query(query_texts=["refund policy"], n_results=1)
+    assert hits["metadatas"][0][0]["source"] == "faq.txt"
+
+
+def test_needs_ingestion_true_when_collection_empty():
+    assert ingestion.needs_ingestion(FakeCollection(n=0)) is True
+
+
+def test_needs_ingestion_false_when_collection_has_documents():
+    assert ingestion.needs_ingestion(FakeCollection(n=5)) is False
+
+
+def test_ensure_ingested_skips_when_already_up_to_date(tmp_path):
+    with patch("app.services.ingestion.run_ingestion") as mock_run:
+        result = ingestion.ensure_ingested(FakeCollection(n=5), tmp_path)
+
+    mock_run.assert_not_called()
+    assert result is None
+
+
+def test_ensure_ingested_runs_when_empty(tmp_path):
+    fake_result = ingestion.IngestionResult(documents=2, chunks=4)
+    with patch("app.services.ingestion.run_ingestion", return_value=fake_result) as mock_run:
+        result = ingestion.ensure_ingested(FakeCollection(n=0), tmp_path)
+
+    mock_run.assert_called_once()
+    assert result == fake_result
