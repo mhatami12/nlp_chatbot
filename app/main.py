@@ -1,16 +1,12 @@
-import logging
-
 from fastapi import FastAPI
 
-from app.api.routes import ask, health, ingest
+from app.api.routes import ask, health, web
+from app.logging_config import setup_logging
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
+setup_logging()
 
 app = FastAPI(title="NLP Chatbot", version="0.1.0")
 
 app.include_router(health.router)
-app.include_router(ingest.router)
 app.include_router(ask.router)
+app.include_router(web.router)

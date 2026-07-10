@@ -1,32 +1,20 @@
 import logging
 
-import requests
-
-from app.config import settings
+from app.services.model_provider import get_model_provider
 
 logger = logging.getLogger(__name__)
 
 
 class GenerationError(Exception):
-    """Raised when the Ollama server can't be reached or returns an error."""
+    """Raised when the Hugging Face model fails to produce an answer."""
 
 
 def generate_answer(prompt: str) -> str:
-    """Sends the prompt to a local Ollama server and returns the generated answer."""
-    logger.info("Generating answer with model %r", settings.ollama_model)
+    """Runs the prompt through the configured Hugging Face model and returns the answer."""
+    provider = get_model_provider()
+    logger.info("Generating answer with model %r on device %r", provider.model_name, provider.device)
     try:
-        response = requests.post(
-            f"{settings.ollama_host}/api/generate",
-            json={"model": settings.ollama_model, "prompt": prompt, "stream": False},
-            timeout=settings.ollama_timeout,
-        )
-        response.raise_for_status()
-    except requests.RequestException as exc:
-        logger.error("Ollama request failed: %s", exc)
-        raise GenerationError(
-            f"Could not reach Ollama at {settings.ollama_host}. "
-            "Is it running (`ollama serve`) with the model pulled "
-            f"(`ollama pull {settings.ollama_model}`)?"
-        ) from exc
-
-    return response.json()["response"].strip()
+        return provider.generate(prompt)
+    except Exception as exc:
+        logger.error("Model generation failed: %s", exc)
+        raise GenerationError(f"Failed to generate an answer with {provider.model_name}: {exc}") from exc

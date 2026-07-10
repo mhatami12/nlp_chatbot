@@ -21,7 +21,11 @@ class AnswerResult:
 
 
 def retrieve(collection: chromadb.Collection, question: str, k: int) -> list[SourceHit]:
-    """Embeds the question and returns the k most similar chunks."""
+    """Embeds the question and returns the k most similar chunks.
+
+    This only reads from the already-persisted collection — it never fetches or
+    re-embeds source documents, so it stays fast regardless of ingestion cost.
+    """
     logger.info("Querying collection %r for top %d hit(s)", collection.name, k)
     results = collection.query(query_texts=[question], n_results=k)
     hits = [
@@ -51,7 +55,7 @@ def answer_question(collection: chromadb.Collection, question: str, k: int) -> A
     logger.info("Answering question: %r", question)
     if collection.count() == 0:
         logger.error("Collection is empty, cannot answer question")
-        raise EmptyCollectionError("Collection is empty. Call /ingest first.")
+        raise EmptyCollectionError("Collection is empty and automatic ingestion did not populate it.")
 
     hits = retrieve(collection, question, k)
     prompt = build_prompt(question, hits)

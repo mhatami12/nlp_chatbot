@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NLP Chatbot</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f7f7f8;
+    --panel: #ffffff;
+    --border: #e0e0e6;
+    --text: #1b1b1f;
+    --muted: #6b6b76;
+    --accent: #3355ff;
+    --accent-text: #ffffff;
+    --error-bg: #fdecea;
+    --error-text: #86241a;
+    --success-bg: #e9f9ee;
+    --success-text: #14532d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a;
+      --panel: #1f1f24;
+      --border: #333339;
+      --text: #f0f0f2;
+      --muted: #9a9aa5;
+      --error-bg: #3a1f1c;
+      --error-text: #f6a49a;
+      --success-bg: #16321f;
+      --success-text: #86e6a4;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  main {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 2.5rem 1.25rem 4rem;
+  }
+  h1 {
+    font-size: 1.5rem;
+    margin-bottom: 0.25rem;
+  }
+  p.subtitle {
+    color: var(--muted);
+    margin-top: 0;
+    margin-bottom: 2rem;
+  }
+  section.panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 1.25rem;
+    margin-bottom: 1.5rem;
+  }
+  section.panel h2 {
+    font-size: 1rem;
+    margin: 0 0 0.75rem;
+  }
+  label {
+    display: block;
+    font-size: 0.85rem;
+    color: var(--muted);
+    margin-bottom: 0.35rem;
+  }
+  textarea, input[type="number"] {
+    width: 100%;
+    font: inherit;
+    padding: 0.6rem 0.7rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+  }
+  textarea {
+    resize: vertical;
+    min-height: 4.5rem;
+  }
+  .row {
+    display: flex;
+    gap: 1rem;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    margin-top: 0.9rem;
+  }
+  .row .field { flex: 1; min-width: 140px; }
+  .k-field { max-width: 100px; }
+  button {
+    font: inherit;
+    font-weight: 600;
+    padding: 0.6rem 1.1rem;
+    border-radius: 8px;
+    border: none;
+    cursor: pointer;
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+  button.secondary {
+    background: transparent;
+    color: var(--accent);
+    border: 1px solid var(--accent);
+  }
+  button:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .status {
+    margin-top: 0.85rem;
+    padding: 0.6rem 0.75rem;
+    border-radius: 8px;
+    font-size: 0.9rem;
+    display: none;
+  }
+  .status.visible { display: block; }
+  .status.error { background: var(--error-bg); color: var(--error-text); }
+  .status.success { background: var(--success-bg); color: var(--success-text); }
+  .status.loading { background: var(--bg); color: var(--muted); border: 1px dashed var(--border); }
+  .answer {
+    white-space: pre-wrap;
+    line-height: 1.5;
+    margin-top: 1rem;
+  }
+  .sources {
+    margin-top: 1rem;
+    border-top: 1px solid var(--border);
+    padding-top: 0.75rem;
+  }
+  .sources h3 {
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    margin: 0 0 0.5rem;
+  }
+  .source-item {
+    padding: 0.5rem 0.6rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 0.5rem;
+    font-size: 0.85rem;
+  }
+  .source-item .meta {
+    color: var(--muted);
+    font-size: 0.78rem;
+    margin-bottom: 0.25rem;
+    word-break: break-all;
+  }
+  .spinner {
+    display: inline-block;
+    width: 0.85em;
+    height: 0.85em;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+    margin-right: 0.4em;
+    vertical-align: -0.1em;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<main>
+  <h1>NLP Chatbot</h1>
+  <p class="subtitle">
+    Ask a question and get an answer from the University of Trier knowledge base. The knowledge
+    base is kept up to date automatically — the first question after a resource change may take a
+    little longer while it refreshes in the background.
+  </p>
+
+  <section class="panel">
+    <h2>Ask a question</h2>
+    <form id="ask-form">
+      <label for="question">Question</label>
+      <textarea id="question" name="question" required placeholder="e.g. What are your shipping times?"></textarea>
+      <div class="row">
+        <div class="field k-field">
+          <label for="k">Sources (k)</label>
+          <input id="k" name="k" type="number" min="1" max="20" value="2">
+        </div>
+        <div class="field" style="flex: 0;">
+          <button id="ask-btn" type="submit">Ask</button>
+        </div>
+      </div>
+    </form>
+    <div id="ask-status" class="status" role="status"></div>
+  </section>
+
+  <section class="panel" id="result-panel" style="display: none;">
+    <h2>Answer</h2>
+    <div id="answer" class="answer"></div>
+    <div id="sources" class="sources" style="display: none;">
+      <h3>Sources</h3>
+      <div id="sources-list"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+  function setStatus(el, kind, message) {
+    el.className = "status visible " + kind;
+    el.innerHTML = message;
+  }
+
+  function clearStatus(el) {
+    el.className = "status";
+    el.textContent = "";
+  }
+
+  async function parseErrorDetail(response) {
+    try {
+      const body = await response.json();
+      if (Array.isArray(body.detail)) {
+        return body.detail.map((e) => e.msg || JSON.stringify(e)).join("; ");
+      }
+      return body.detail || response.statusText;
+    } catch {
+      return response.statusText;
+    }
+  }
+
+  const askForm = document.getElementById("ask-form");
+  const askBtn = document.getElementById("ask-btn");
+  const askStatus = document.getElementById("ask-status");
+  const resultPanel = document.getElementById("result-panel");
+  const answerEl = document.getElementById("answer");
+  const sourcesWrap = document.getElementById("sources");
+  const sourcesList = document.getElementById("sources-list");
+
+  askForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const question = document.getElementById("question").value.trim();
+    const k = parseInt(document.getElementById("k").value, 10) || 2;
+    if (!question) return;
+
+    askBtn.disabled = true;
+    resultPanel.style.display = "none";
+    setStatus(askStatus, "loading", '<span class="spinner"></span>Preparing knowledge base and generating answer…');
+
+    try {
+      const response = await fetch("/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question, k }),
+      });
+      if (!response.ok) {
+        throw new Error(await parseErrorDetail(response));
+      }
+      const data = await response.json();
+
+      answerEl.textContent = data.answer;
+      sourcesList.innerHTML = "";
+      if (data.sources && data.sources.length > 0) {
+        data.sources.forEach((source) => {
+          const item = document.createElement("div");
+          item.className = "source-item";
+          const meta = document.createElement("div");
+          meta.className = "meta";
+          meta.textContent = `${source.source} — distance ${source.distance.toFixed(3)}`;
+          const text = document.createElement("div");
+          text.textContent = source.text;
+          item.appendChild(meta);
+          item.appendChild(text);
+          sourcesList.appendChild(item);
+        });
+        sourcesWrap.style.display = "block";
+      } else {
+        sourcesWrap.style.display = "none";
+      }
+
+      resultPanel.style.display = "block";
+      clearStatus(askStatus);
+    } catch (err) {
+      setStatus(askStatus, "error", `Could not get an answer: ${err.message}`);
+    } finally {
+      askBtn.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
