@@ -1,7 +1,16 @@
-.venv/
+.cache/
 chroma_db/
-__pycache__/
-*.pyc
-logs/
+
+# macOS Finder metadata
 .DS_Store
-.idea/
+
+# Python runtime artifacts
+__pycache__/
+*.py[cod]
+
+# Local environments
+.venv/
+venv/
+
+# Local logs
+logs/
