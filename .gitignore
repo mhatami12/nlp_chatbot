@@ -1,7 +1,13 @@
-.venv/
+.cache/
 chroma_db/
+
+# Python runtime artifacts
 __pycache__/
-*.pyc
+*.py[cod]
+
+# Local environments
+.venv/
+venv/
+
+# Local logs
 logs/
-.DS_Store
-.idea/

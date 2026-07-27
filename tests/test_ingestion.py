@@ -4,11 +4,17 @@ from app.services import ingestion
 
 
 class FakeCollection:
-    def __init__(self, n: int = 0):
+    def __init__(self, n: int = 0, metadata: dict | None = None):
         self._n = n
+        self._metadata = metadata or {"chunk_strategy": ingestion.CHUNK_STRATEGY_VERSION}
 
     def count(self) -> int:
         return self._n
+
+    def peek(self, limit: int = 1):
+        if self._n == 0:
+            return {"metadatas": []}
+        return {"metadatas": [self._metadata]}
 
 
 def test_load_all_documents_uses_web_sources_when_available(tmp_path, monkeypatch):
@@ -56,7 +62,16 @@ def test_chunk_text_produces_overlapping_chunks():
     assert chunks[0] == "a" * 300
 
 
+def test_chunk_text_preserves_paragraph_starts():
+    text = "Admission requirements include proof of degree.\n\nEnglish proficiency is mandatory."
+    chunks = ingestion.chunk_text(text, chunk_size=120, overlap=20)
+    assert len(chunks) >= 1
+    assert chunks[0].startswith("Admission requirements")
+
+
 def test_run_ingestion_end_to_end_with_real_chroma(tmp_path, monkeypatch):
+    from app.chroma_client import get_embedding_function
+
     import chromadb
 
     monkeypatch.setattr(ingestion.settings, "data_sources_file", tmp_path / "missing.yaml")
@@ -65,7 +80,11 @@ def test_run_ingestion_end_to_end_with_real_chroma(tmp_path, monkeypatch):
     (data_dir / "faq.txt").write_text("Refunds are available within 30 days of purchase.")
 
     client = chromadb.PersistentClient(path=str(tmp_path / "chroma_db"))
-    collection = client.get_or_create_collection(name="test", metadata={"hnsw:space": "cosine"})
+    collection = client.get_or_create_collection(
+        name="test",
+        metadata={"hnsw:space": "cosine"},
+        embedding_function=get_embedding_function(),
+    )
 
     result = ingestion.run_ingestion(collection, data_dir)
 
@@ -97,6 +116,16 @@ def test_ensure_ingested_runs_when_empty(tmp_path):
     fake_result = ingestion.IngestionResult(documents=2, chunks=4)
     with patch("app.services.ingestion.run_ingestion", return_value=fake_result) as mock_run:
         result = ingestion.ensure_ingested(FakeCollection(n=0), tmp_path)
+
+    mock_run.assert_called_once()
+    assert result == fake_result
+
+
+def test_ensure_ingested_rebuilds_legacy_chunk_strategy(tmp_path):
+    fake_result = ingestion.IngestionResult(documents=1, chunks=2)
+    legacy = {"source": "x", "chunk_strategy": "legacy_v1"}
+    with patch("app.services.ingestion.run_ingestion", return_value=fake_result) as mock_run:
+        result = ingestion.ensure_ingested(FakeCollection(n=5, metadata=legacy), tmp_path)
 
     mock_run.assert_called_once()
     assert result == fake_result

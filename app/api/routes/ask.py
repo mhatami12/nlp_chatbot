@@ -16,7 +16,12 @@ router = APIRouter(tags=["ask"])
 
 @router.post("/ask", response_model=AskResponse)
 def ask(request: AskRequest) -> AskResponse:
-    logger.info("Received /ask request: question=%r k=%d", request.question, request.k)
+    logger.info(
+        "Received /ask request: question=%r k=%d use_category_filter=%s",
+        request.question,
+        request.k,
+        request.use_category_filter,
+    )
     collection = get_collection()
 
     try:
@@ -26,16 +31,21 @@ def ask(request: AskRequest) -> AskResponse:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     try:
-        result = answer_question(collection, request.question, request.k)
+        result = answer_question(collection, request.question, request.k, request.use_category_filter)
     except EmptyCollectionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except GenerationError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    logger.info("Answered /ask request with %d source(s)", len(result.sources))
+    logger.info(
+        "Answered /ask request with %d source(s) from categories: %s",
+        len(result.sources),
+        result.categories_used,
+    )
     return AskResponse(
         question=request.question,
         answer=result.answer,
         prompt=result.prompt,
         sources=result.sources,
+        categories_used=result.categories_used,
     )
