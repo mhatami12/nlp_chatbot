@@ -1,6 +1,9 @@
 .cache/
 chroma_db/
 
+# macOS Finder metadata
+.DS_Store
+
 # Python runtime artifacts
 __pycache__/
 *.py[cod]
