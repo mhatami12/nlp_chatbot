@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -13,6 +14,17 @@ logger = logging.getLogger(__name__)
 
 _SKIPPED_LINK_SCHEMES = ("mailto:", "tel:", "javascript:")
 
+# Category mapping: URL patterns to categories
+CATEGORY_PATTERNS = {
+    "admission": r"(application|admission|enroll|apply)",
+    "programs": r"(programs?|studies?|master|bachelor|degree)",
+    "requirements": r"(requirement|prerequisite|english|language|proficiency)",
+    "tuition": r"(tuition|fees?|cost|payment|financial)",
+    "campus_life": r"(campus|accommodation|housing|student|dormitor)",
+    "research": r"(research|project|thesis|dissertation)",
+    "contact": r"(contact|faq|support|help|question)",
+}
+
 
 @dataclass
 class CrawlConfig:
@@ -22,6 +34,8 @@ class CrawlConfig:
     allowed_domains: list[str] = field(default_factory=lambda: ["uni-trier.de"])
     excluded_urls: list[str] = field(default_factory=list)
     max_pages: int = 200
+    enable_nested_links: bool = True
+    enable_categorization: bool = True
 
     @classmethod
     def from_settings(cls) -> "CrawlConfig":
@@ -30,6 +44,8 @@ class CrawlConfig:
             allowed_domains=list(settings.crawl_allowed_domains),
             excluded_urls=list(settings.crawl_excluded_urls),
             max_pages=settings.crawl_max_pages,
+            enable_nested_links=True,
+            enable_categorization=True,
         )
 
 
@@ -94,7 +110,17 @@ def _parse_response(url: str, response: requests.Response) -> dict | None:
         return None
 
     logger.info("Fetched and parsed %s (%d chars)", url, len(text))
-    return {"id": _slugify(url), "text": text, "source": url}
+    
+    # Detect category
+    category = _detect_category(url, text)
+    
+    return {
+        "id": _slugify(url),
+        "text": text,
+        "source": url,
+        "category": category,
+        "url": url,
+    }
 
 
 def _normalize_url(url: str) -> str:
@@ -115,16 +141,80 @@ def _is_excluded(url: str, excluded_urls: list[str]) -> bool:
     return any(pattern in url for pattern in excluded_urls)
 
 
-def extract_links(html: bytes, base_url: str) -> list[str]:
-    """Resolves every <a href> in a page to an absolute URL."""
+def _detect_category(url: str, content: str = "") -> str:
+    """Detects document category from URL and content.
+    
+    Returns the category name (e.g., 'admission', 'programs') or 'general' if no match found.
+    """
+    url_lower = url.lower()
+    content_lower = content.lower()
+    
+    # Check URL patterns first (higher priority)
+    for category, pattern in CATEGORY_PATTERNS.items():
+        if re.search(pattern, url_lower):
+            logger.debug("Detected category '%s' from URL pattern", category)
+            return category
+    
+    # Check content patterns as fallback
+    for category, pattern in CATEGORY_PATTERNS.items():
+        if len(content) > 0 and re.search(pattern, content_lower[:500]):  # Check first 500 chars
+            logger.debug("Detected category '%s' from content", category)
+            return category
+    
+    return "general"
+
+
+def _extract_nested_links_from_text(content: str, base_url: str) -> list[str]:
+    """Extracts URLs embedded in text content (URLs not in HTML tags).
+    
+    This catches links that might be mentioned in text or hidden in content.
+    """
+    # Match common URL patterns in text
+    url_pattern = r'https?://[^\s<>"\)]*'
+    text_urls = re.findall(url_pattern, content)
+    
+    # Convert to absolute URLs
+    links = []
+    for url in text_urls:
+        try:
+            absolute_url = urljoin(base_url, url.strip(".,;:"))
+            links.append(absolute_url)
+        except Exception:
+            continue
+    
+    return links
+
+
+def extract_links(html: bytes, base_url: str, include_text_links: bool = True) -> list[str]:
+    """Resolves every <a href> in a page to an absolute URL.
+    
+    Also optionally extracts links from text content if include_text_links is True.
+    """
     soup = BeautifulSoup(html, "html.parser")
     links = []
+    
+    # Extract HTML links
     for tag in soup.find_all("a", href=True):
         href = tag["href"].strip()
         if not href or href.startswith("#") or href.startswith(_SKIPPED_LINK_SCHEMES):
             continue
         links.append(urljoin(base_url, href))
-    return links
+    
+    # Optionally extract links from text content
+    if include_text_links:
+        text = soup.get_text()
+        text_links = _extract_nested_links_from_text(text, base_url)
+        links.extend(text_links)
+    
+    # Remove duplicates while preserving order
+    seen = set()
+    unique_links = []
+    for link in links:
+        if link not in seen:
+            seen.add(link)
+            unique_links.append(link)
+    
+    return unique_links
 
 
 def crawl_web_documents(seed_urls: list[str], config: CrawlConfig | None = None) -> list[dict]:
@@ -133,6 +223,8 @@ def crawl_web_documents(seed_urls: list[str], config: CrawlConfig | None = None)
     Each URL is visited at most once. Only links on an allowed domain are
     followed; everything else (external sites, excluded URLs) is skipped
     without being fetched.
+    
+    Also extracts category information and nested links from content.
     """
     config = config or CrawlConfig.from_settings()
     visited: set[str] = set()
@@ -171,13 +263,17 @@ def crawl_web_documents(seed_urls: list[str], config: CrawlConfig | None = None)
             doc = _parse_response(url, response)
             if doc is not None:
                 documents.append(doc)
+                logger.info("Document added: %s [category: %s]", doc["source"], doc.get("category", "unknown"))
 
             content_type = response.headers.get("content-type", "")
             is_html = "html" in content_type.lower() and not url.lower().endswith(".pdf")
             if not is_html or depth >= config.max_depth:
                 continue
 
-            for link in extract_links(response.content, url):
+            # Extract links with nested link support
+            links = extract_links(response.content, url, include_text_links=config.enable_nested_links)
+            
+            for link in links:
                 link = _normalize_url(link)
                 if link not in visited and _is_allowed_domain(link, config.allowed_domains):
                     next_frontier.setdefault(link, None)
@@ -190,4 +286,13 @@ def crawl_web_documents(seed_urls: list[str], config: CrawlConfig | None = None)
         len(visited),
         len(documents),
     )
+    
+    # Log category distribution
+    if config.enable_categorization:
+        category_counts = {}
+        for doc in documents:
+            cat = doc.get("category", "unknown")
+            category_counts[cat] = category_counts.get(cat, 0) + 1
+        logger.info("Category distribution: %s", category_counts)
+    
     return documents

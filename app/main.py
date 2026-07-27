@@ -1,3 +1,5 @@
+import app.chroma_client  # noqa: F401 - configure Chroma cache paths before other imports
+
 from fastapi import FastAPI
 
 from app.api.routes import ask, health, web

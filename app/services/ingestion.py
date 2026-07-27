@@ -1,13 +1,18 @@
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
-
-import chromadb
+from typing import TYPE_CHECKING
 
 from app.config import settings
+
+if TYPE_CHECKING:
+    import chromadb
 from app.services.web_loader import CrawlConfig, crawl_web_documents, load_source_urls
 
 logger = logging.getLogger(__name__)
+
+CHUNK_STRATEGY_VERSION = "paragraph_v2"
 
 
 @dataclass
@@ -61,29 +66,111 @@ def load_all_documents(data_dir: Path) -> list[dict]:
     return load_documents(data_dir)
 
 
-def chunk_text(text: str, chunk_size: int = settings.chunk_size, overlap: int = settings.chunk_overlap) -> list[str]:
+def _split_long_paragraph(paragraph: str, chunk_size: int, overlap: int) -> list[str]:
+    """Split very long paragraphs while trying to preserve sentence boundaries."""
+    if len(paragraph) <= chunk_size:
+        return [paragraph]
+
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", paragraph) if s.strip()]
+    if len(sentences) <= 1:
+        # Fallback when no sentence boundaries are available.
+        chunks = []
+        start = 0
+        step = max(1, chunk_size - overlap)
+        while start < len(paragraph):
+            chunks.append(paragraph[start : start + chunk_size].strip())
+            start += step
+        return [c for c in chunks if c]
+
     chunks = []
-    start = 0
-    while start < len(text):
-        chunks.append(text[start : start + chunk_size])
-        start += chunk_size - overlap
+    current = ""
+    for sentence in sentences:
+        candidate = sentence if not current else f"{current} {sentence}"
+        if len(candidate) <= chunk_size:
+            current = candidate
+            continue
+        if current:
+            chunks.append(current.strip())
+        current = sentence
+
+    if current:
+        chunks.append(current.strip())
+
     return chunks
 
 
-def ingest_documents(collection: chromadb.Collection, documents: list[dict]) -> int:
+def chunk_text(text: str, chunk_size: int = settings.chunk_size, overlap: int = settings.chunk_overlap) -> list[str]:
+    """Chunk text by paragraph first to avoid mid-word/mid-sentence fragments."""
+    normalized = re.sub(r"\r\n?", "\n", text).strip()
+    if not normalized:
+        return []
+
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", normalized) if p.strip()]
+    chunks: list[str] = []
+    current = ""
+
+    for paragraph in paragraphs:
+        paragraph_chunks = _split_long_paragraph(paragraph, chunk_size, overlap)
+        for paragraph_chunk in paragraph_chunks:
+            candidate = paragraph_chunk if not current else f"{current}\n\n{paragraph_chunk}"
+            if len(candidate) <= chunk_size:
+                current = candidate
+            else:
+                if current:
+                    chunks.append(current.strip())
+                current = paragraph_chunk
+
+    if current:
+        chunks.append(current.strip())
+
+    return chunks
+
+
+def _clear_collection(collection: "chromadb.Collection") -> None:
+    """Delete all existing chunks before re-ingestion to prevent stale fragments."""
+    existing = collection.get(include=[])
+    ids = existing.get("ids", []) if existing else []
+    if ids:
+        collection.delete(ids=ids)
+
+
+def _needs_reingestion_for_chunk_strategy(collection: "chromadb.Collection") -> bool:
+    """Detect old collections that were built before chunk strategy metadata existed."""
+    try:
+        sample = collection.peek(limit=1)
+        metadatas = sample.get("metadatas", []) if sample else []
+        if not metadatas:
+            return False
+        metadata = metadatas[0] or {}
+        current_strategy = metadata.get("chunk_strategy")
+        return current_strategy != CHUNK_STRATEGY_VERSION
+    except Exception as exc:
+        logger.warning("Could not validate chunk strategy metadata; skipping forced re-ingestion: %s", exc)
+        return False
+
+
+def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -> int:
     """Chunks, embeds, and upserts documents in batches. Returns chunk count.
 
     Embedding is done as an explicit step (rather than left implicit inside
     `upsert`) so both stages can be batched instead of running per-document.
+    
+    Also stores category metadata for improved retrieval filtering.
     """
     ids, texts, metadatas = [], [], []
     for doc in documents:
         doc_chunks = chunk_text(doc["text"])
-        logger.info("Chunked %s into %d chunk(s)", doc["source"], len(doc_chunks))
+        logger.info("Chunked %s into %d chunk(s) [category: %s]", 
+                    doc["source"], len(doc_chunks), doc.get("category", "general"))
         for i, chunk in enumerate(doc_chunks):
             ids.append(f"{doc['id']}_chunk{i}")
             texts.append(chunk)
-            metadatas.append({"source": doc["source"]})
+            metadatas.append({
+                "source": doc["source"],
+                "category": doc.get("category", "general"),
+                "url": doc.get("url", doc["source"]),
+                "chunk_strategy": CHUNK_STRATEGY_VERSION,
+            })
 
     if not ids:
         return 0
@@ -116,9 +203,10 @@ def ingest_documents(collection: chromadb.Collection, documents: list[dict]) -> 
     return len(ids)
 
 
-def run_ingestion(collection: chromadb.Collection, data_dir: Path) -> IngestionResult:
+def run_ingestion(collection: "chromadb.Collection", data_dir: Path) -> IngestionResult:
     """Orchestrates a full ingestion pass: load -> chunk -> embed -> store."""
     logger.info("Starting ingestion run")
+    _clear_collection(collection)
     documents = load_all_documents(data_dir)
     chunks_stored = ingest_documents(collection, documents)
     logger.info(
@@ -129,18 +217,24 @@ def run_ingestion(collection: chromadb.Collection, data_dir: Path) -> IngestionR
     return IngestionResult(documents=len(documents), chunks=chunks_stored)
 
 
-def needs_ingestion(collection: chromadb.Collection) -> bool:
+def needs_ingestion(collection: "chromadb.Collection") -> bool:
     """The knowledge base needs ingesting if it has no documents yet."""
     return collection.count() == 0
 
 
-def ensure_ingested(collection: chromadb.Collection, data_dir: Path) -> IngestionResult | None:
+def ensure_ingested(collection: "chromadb.Collection", data_dir: Path) -> IngestionResult | None:
     """Makes sure the knowledge base has documents in it, ingesting if empty.
 
     Called automatically before answering a question, so the knowledge base is
     built on first use without a separate ingestion step.
     """
     if not needs_ingestion(collection):
+        if _needs_reingestion_for_chunk_strategy(collection):
+            logger.info(
+                "Detected legacy chunk strategy in collection; rebuilding knowledge base with %s",
+                CHUNK_STRATEGY_VERSION,
+            )
+            return run_ingestion(collection, data_dir)
         logger.info("Knowledge base already has documents; skipping ingestion")
         return None
 

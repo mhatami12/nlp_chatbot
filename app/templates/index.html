@@ -127,6 +127,32 @@
     line-height: 1.5;
     margin-top: 1rem;
   }
+  .chat-log {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  .message {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 0.75rem 0.85rem;
+    white-space: pre-wrap;
+    line-height: 1.5;
+  }
+  .message.user {
+    background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+  }
+  .message.assistant {
+    background: var(--panel);
+  }
+  .message .role {
+    display: block;
+    font-size: 0.75rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 0.35rem;
+  }
   .sources {
     margin-top: 1rem;
     border-top: 1px solid var(--border);
@@ -179,11 +205,11 @@
     <h2>Ask a question</h2>
     <form id="ask-form">
       <label for="question">Question</label>
-      <textarea id="question" name="question" required placeholder="e.g. What are your shipping times?"></textarea>
+      <textarea id="question" name="question" required placeholder="e.g. What are the admission requirements?"></textarea>
       <div class="row">
         <div class="field k-field">
           <label for="k">Sources (k)</label>
-          <input id="k" name="k" type="number" min="1" max="20" value="2">
+          <input id="k" name="k" type="number" min="1" max="20" value="{{ default_k }}">
         </div>
         <div class="field" style="flex: 0;">
           <button id="ask-btn" type="submit">Ask</button>
@@ -194,12 +220,8 @@
   </section>
 
   <section class="panel" id="result-panel" style="display: none;">
-    <h2>Answer</h2>
-    <div id="answer" class="answer"></div>
-    <div id="sources" class="sources" style="display: none;">
-      <h3>Sources</h3>
-      <div id="sources-list"></div>
-    </div>
+    <h2>Chat</h2>
+    <div id="chat-log" class="chat-log" aria-live="polite"></div>
   </section>
 </main>
 
@@ -230,19 +252,59 @@
   const askBtn = document.getElementById("ask-btn");
   const askStatus = document.getElementById("ask-status");
   const resultPanel = document.getElementById("result-panel");
-  const answerEl = document.getElementById("answer");
-  const sourcesWrap = document.getElementById("sources");
-  const sourcesList = document.getElementById("sources-list");
+  const chatLog = document.getElementById("chat-log");
+
+  function appendMessage(role, text, sources = []) {
+    const item = document.createElement("div");
+    item.className = `message ${role}`;
+
+    const roleLabel = document.createElement("span");
+    roleLabel.className = "role";
+    roleLabel.textContent = role === "user" ? "You" : "Assistant";
+    item.appendChild(roleLabel);
+
+    const body = document.createElement("div");
+    body.textContent = text;
+    item.appendChild(body);
+
+    if (role === "assistant" && sources && sources.length > 0) {
+      const sourcesWrap = document.createElement("div");
+      sourcesWrap.className = "sources";
+      const sourcesTitle = document.createElement("h3");
+      sourcesTitle.textContent = "Sources";
+      sourcesWrap.appendChild(sourcesTitle);
+
+      sources.forEach((source) => {
+        const sourceItem = document.createElement("div");
+        sourceItem.className = "source-item";
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        meta.textContent = `${source.source} — distance ${source.distance.toFixed(3)}`;
+        const textPreview = document.createElement("div");
+        textPreview.textContent = source.text;
+        sourceItem.appendChild(meta);
+        sourceItem.appendChild(textPreview);
+        sourcesWrap.appendChild(sourceItem);
+      });
+
+      item.appendChild(sourcesWrap);
+    }
+
+    chatLog.appendChild(item);
+    resultPanel.style.display = "block";
+    item.scrollIntoView({ behavior: "smooth", block: "end" });
+  }
 
   askForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const question = document.getElementById("question").value.trim();
-    const k = parseInt(document.getElementById("k").value, 10) || 2;
+    const questionInput = document.getElementById("question");
+    const question = questionInput.value.trim();
+    const k = parseInt(document.getElementById("k").value, 10) || {{ default_k }};
     if (!question) return;
 
     askBtn.disabled = true;
-    resultPanel.style.display = "none";
     setStatus(askStatus, "loading", '<span class="spinner"></span>Preparing knowledge base and generating answer…');
+    appendMessage("user", question);
 
     try {
       const response = await fetch("/ask", {
@@ -255,28 +317,10 @@
       }
       const data = await response.json();
 
-      answerEl.textContent = data.answer;
-      sourcesList.innerHTML = "";
-      if (data.sources && data.sources.length > 0) {
-        data.sources.forEach((source) => {
-          const item = document.createElement("div");
-          item.className = "source-item";
-          const meta = document.createElement("div");
-          meta.className = "meta";
-          meta.textContent = `${source.source} — distance ${source.distance.toFixed(3)}`;
-          const text = document.createElement("div");
-          text.textContent = source.text;
-          item.appendChild(meta);
-          item.appendChild(text);
-          sourcesList.appendChild(item);
-        });
-        sourcesWrap.style.display = "block";
-      } else {
-        sourcesWrap.style.display = "none";
-      }
-
-      resultPanel.style.display = "block";
+      appendMessage("assistant", data.answer, data.sources || []);
       clearStatus(askStatus);
+      questionInput.value = "";
+      questionInput.focus();
     } catch (err) {
       setStatus(askStatus, "error", `Could not get an answer: ${err.message}`);
     } finally {
