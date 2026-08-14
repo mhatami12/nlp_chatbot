@@ -26,6 +26,20 @@ CATEGORY_PATTERNS = {
 }
 
 
+@dataclass(frozen=True)
+class SourceConfig:
+    url: str
+    category: str | None = None
+    label: str | None = None
+
+
+@dataclass(frozen=True)
+class CrawlTarget:
+    url: str
+    category_hint: str | None = None
+    seed_url: str | None = None
+
+
 @dataclass
 class CrawlConfig:
     """Tunables for recursive site crawling."""
@@ -49,15 +63,34 @@ class CrawlConfig:
         )
 
 
-def load_source_urls(path: Path) -> list[str]:
-    """Reads the configured list of data source URLs from a YAML file."""
+def load_source_urls(path: Path) -> list[SourceConfig]:
+    """Reads the configured list of data source URLs from a YAML file.
+
+    Supports either plain URL strings or mapping entries like:
+    - url: https://example.com
+      category: admission
+      label: Admissions
+    """
     if not path.exists():
         logger.warning("Data sources file not found: %s", path.resolve())
         return []
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    urls = data.get("sources") or []
-    logger.info("Loaded %d configured source URL(s) from %s", len(urls), path.resolve())
-    return urls
+    entries = data.get("sources") or []
+    sources: list[SourceConfig] = []
+    for entry in entries:
+        if isinstance(entry, str):
+            sources.append(SourceConfig(url=entry))
+            continue
+        if isinstance(entry, dict) and entry.get("url"):
+            sources.append(
+                SourceConfig(
+                    url=entry["url"],
+                    category=entry.get("category"),
+                    label=entry.get("label"),
+                )
+            )
+    logger.info("Loaded %d configured source URL(s) from %s", len(sources), path.resolve())
+    return sources
 
 
 def _slugify(url: str) -> str:
@@ -92,8 +125,12 @@ def _fetch_url(url: str) -> requests.Response | None:
     return response
 
 
-def _parse_response(url: str, response: requests.Response) -> dict | None:
+def _parse_response(
+    target: CrawlTarget,
+    response: requests.Response,
+) -> dict | None:
     """Extracts text content from an already-fetched response."""
+    url = target.url
     content_type = response.headers.get("content-type", "")
     is_pdf = "pdf" in content_type.lower() or url.lower().endswith(".pdf")
     try:
@@ -110,9 +147,8 @@ def _parse_response(url: str, response: requests.Response) -> dict | None:
         return None
 
     logger.info("Fetched and parsed %s (%d chars)", url, len(text))
-    
-    # Detect category
-    category = _detect_category(url, text)
+
+    category = _detect_category(url, text, target.category_hint)
     
     return {
         "id": _slugify(url),
@@ -120,6 +156,7 @@ def _parse_response(url: str, response: requests.Response) -> dict | None:
         "source": url,
         "category": category,
         "url": url,
+        "seed_url": target.seed_url or url,
     }
 
 
@@ -141,27 +178,33 @@ def _is_excluded(url: str, excluded_urls: list[str]) -> bool:
     return any(pattern in url for pattern in excluded_urls)
 
 
-def _detect_category(url: str, content: str = "") -> str:
+def _score_category_matches(text: str) -> dict[str, int]:
+    scores: dict[str, int] = {category: 0 for category in CATEGORY_PATTERNS}
+    for category, pattern in CATEGORY_PATTERNS.items():
+        scores[category] = len(re.findall(pattern, text, flags=re.IGNORECASE))
+    return scores
+
+
+def _detect_category(url: str, content: str = "", category_hint: str | None = None) -> str:
     """Detects document category from URL and content.
     
     Returns the category name (e.g., 'admission', 'programs') or 'general' if no match found.
     """
-    url_lower = url.lower()
-    content_lower = content.lower()
-    
-    # Check URL patterns first (higher priority)
-    for category, pattern in CATEGORY_PATTERNS.items():
-        if re.search(pattern, url_lower):
-            logger.debug("Detected category '%s' from URL pattern", category)
-            return category
-    
-    # Check content patterns as fallback
-    for category, pattern in CATEGORY_PATTERNS.items():
-        if len(content) > 0 and re.search(pattern, content_lower[:500]):  # Check first 500 chars
-            logger.debug("Detected category '%s' from content", category)
-            return category
-    
-    return "general"
+    combined_scores = _score_category_matches(url)
+    if content:
+        content_scores = _score_category_matches(content[:1200])
+        for category, score in content_scores.items():
+            combined_scores[category] += score * 2
+
+    if category_hint in combined_scores:
+        combined_scores[category_hint] += 2
+
+    best_category = max(combined_scores, key=combined_scores.get)
+    if combined_scores[best_category] <= 0:
+        return category_hint or "general"
+
+    logger.debug("Detected category '%s' for %s with score %s", best_category, url, combined_scores[best_category])
+    return best_category
 
 
 def _extract_nested_links_from_text(content: str, base_url: str) -> list[str]:
@@ -217,7 +260,7 @@ def extract_links(html: bytes, base_url: str, include_text_links: bool = True) -
     return unique_links
 
 
-def crawl_web_documents(seed_urls: list[str], config: CrawlConfig | None = None) -> list[dict]:
+def crawl_web_documents(seed_urls: list[str | SourceConfig], config: CrawlConfig | None = None) -> list[dict]:
     """Recursively crawls from the seed URLs, following internal links up to a max depth.
 
     Each URL is visited at most once. Only links on an allowed domain are
@@ -229,12 +272,30 @@ def crawl_web_documents(seed_urls: list[str], config: CrawlConfig | None = None)
     config = config or CrawlConfig.from_settings()
     visited: set[str] = set()
     documents: list[dict] = []
-    frontier = list(dict.fromkeys(_normalize_url(url) for url in seed_urls))
+    frontier: list[CrawlTarget] = []
+    for seed in seed_urls:
+        source = seed if isinstance(seed, SourceConfig) else SourceConfig(url=seed)
+        frontier.append(
+            CrawlTarget(
+                url=_normalize_url(source.url),
+                category_hint=source.category,
+                seed_url=source.url,
+            )
+        )
+
+    deduped_frontier: list[CrawlTarget] = []
+    seen_frontier: set[str] = set()
+    for target in frontier:
+        if target.url in seen_frontier:
+            continue
+        seen_frontier.add(target.url)
+        deduped_frontier.append(target)
+    frontier = deduped_frontier
     depth = 0
 
     while frontier:
         frontier = [
-            url for url in frontier if url not in visited and not _is_excluded(url, config.excluded_urls)
+            target for target in frontier if target.url not in visited and not _is_excluded(target.url, config.excluded_urls)
         ]
         remaining_budget = config.max_pages - len(visited)
         if remaining_budget <= 0:
@@ -251,34 +312,41 @@ def crawl_web_documents(seed_urls: list[str], config: CrawlConfig | None = None)
         if not frontier:
             break
 
-        visited.update(frontier)
+        visited.update(target.url for target in frontier)
         logger.info("Crawling depth %d: fetching %d URL(s)", depth, len(frontier))
 
-        next_frontier: dict[str, None] = {}
-        for url in frontier:
-            response = _fetch_url(url)
+        next_frontier: dict[str, CrawlTarget] = {}
+        for target in frontier:
+            response = _fetch_url(target.url)
             if response is None:
                 continue
 
-            doc = _parse_response(url, response)
+            doc = _parse_response(target, response)
             if doc is not None:
                 documents.append(doc)
                 logger.info("Document added: %s [category: %s]", doc["source"], doc.get("category", "unknown"))
 
             content_type = response.headers.get("content-type", "")
-            is_html = "html" in content_type.lower() and not url.lower().endswith(".pdf")
+            is_html = "html" in content_type.lower() and not target.url.lower().endswith(".pdf")
             if not is_html or depth >= config.max_depth:
                 continue
 
             # Extract links with nested link support
-            links = extract_links(response.content, url, include_text_links=config.enable_nested_links)
+            links = extract_links(response.content, target.url, include_text_links=config.enable_nested_links)
             
             for link in links:
                 link = _normalize_url(link)
                 if link not in visited and _is_allowed_domain(link, config.allowed_domains):
-                    next_frontier.setdefault(link, None)
+                    next_frontier.setdefault(
+                        link,
+                        CrawlTarget(
+                            url=link,
+                            category_hint=(doc or {}).get("category") if doc else target.category_hint,
+                            seed_url=target.seed_url or target.url,
+                        ),
+                    )
 
-        frontier = list(next_frontier)
+        frontier = list(next_frontier.values())
         depth += 1
 
     logger.info(

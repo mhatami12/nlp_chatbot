@@ -86,6 +86,23 @@ curl -X POST http://127.0.0.1:8000/ask \
 To force a full re-crawl and re-embed (e.g. the crawled pages changed but the seed URLs didn't),
 delete the `chroma_db/` directory and ask a question again.
 
+`data_sources.yaml` supports either plain URL entries or structured entries with explicit category
+hints. Structured entries are preferred when you want better question-to-source matching:
+
+```yaml
+sources:
+  - url: https://www.uni-trier.de/en/studies/application-admission/application-english-taught-master-programmes
+    category: admission
+    label: English-taught master's application
+  - url: https://www.uni-trier.de/en/studium/zielgruppen/studienbewerber/-innen/international-applicants/evaluation-fee-for-international-students
+    category: tuition
+    label: Evaluation fee information
+```
+
+Nested links discovered from those seed pages are crawled too, and the crawler now carries the
+seed category forward as a hint so later retrieval can associate questions with more relevant
+source links.
+
 ## Configuration
 
 All settings are environment variables prefixed with `CHATBOT_`, defined in `app/config.py`.

@@ -12,13 +12,17 @@ from app.services.web_loader import CrawlConfig, crawl_web_documents, load_sourc
 
 logger = logging.getLogger(__name__)
 
-CHUNK_STRATEGY_VERSION = "paragraph_v2"
+CHUNK_STRATEGY_VERSION = "paragraph_v3"
 
 
 @dataclass
 class IngestionResult:
     documents: int
     chunks: int
+
+
+class RemoteSourcesUnavailableError(RuntimeError):
+    """Raised when configured remote sources cannot be reached during a refresh."""
 
 
 def load_documents(data_dir: Path) -> list[dict]:
@@ -46,18 +50,23 @@ def load_documents(data_dir: Path) -> list[dict]:
     return documents
 
 
-def load_all_documents(data_dir: Path) -> list[dict]:
+def load_all_documents(data_dir: Path, allow_local_fallback: bool = True) -> list[dict]:
     """Crawls from every configured seed URL, merging whatever pages are reachable.
 
     Each seed is treated as a starting point: internal uni-trier.de links found on
     a page are recursively followed up to the configured crawl depth. Local .txt
     files are only used as a fallback if nothing could be crawled.
     """
-    urls = load_source_urls(settings.data_sources_file)
-    documents = crawl_web_documents(urls, CrawlConfig.from_settings()) if urls else []
+    sources = load_source_urls(settings.data_sources_file)
+    documents = crawl_web_documents(sources, CrawlConfig.from_settings()) if sources else []
     if documents:
         logger.info("Using %d document(s) collected from crawling configured sources", len(documents))
         return documents
+
+    if sources and not allow_local_fallback:
+        raise RemoteSourcesUnavailableError(
+            "Configured web sources were unreachable during refresh; keeping the existing knowledge base."
+        )
 
     logger.warning(
         "No configured sources were reachable; falling back to local data in %s",
@@ -203,11 +212,15 @@ def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -
     return len(ids)
 
 
-def run_ingestion(collection: "chromadb.Collection", data_dir: Path) -> IngestionResult:
+def run_ingestion(
+    collection: "chromadb.Collection",
+    data_dir: Path,
+    allow_local_fallback: bool = True,
+) -> IngestionResult:
     """Orchestrates a full ingestion pass: load -> chunk -> embed -> store."""
     logger.info("Starting ingestion run")
+    documents = load_all_documents(data_dir, allow_local_fallback=allow_local_fallback)
     _clear_collection(collection)
-    documents = load_all_documents(data_dir)
     chunks_stored = ingest_documents(collection, documents)
     logger.info(
         "Ingestion run complete: %d document(s), %d chunk(s)",
@@ -234,7 +247,11 @@ def ensure_ingested(collection: "chromadb.Collection", data_dir: Path) -> Ingest
                 "Detected legacy chunk strategy in collection; rebuilding knowledge base with %s",
                 CHUNK_STRATEGY_VERSION,
             )
-            return run_ingestion(collection, data_dir)
+            try:
+                return run_ingestion(collection, data_dir, allow_local_fallback=False)
+            except RemoteSourcesUnavailableError as exc:
+                logger.warning("Skipping refresh: %s", exc)
+                return None
         logger.info("Knowledge base already has documents; skipping ingestion")
         return None
 

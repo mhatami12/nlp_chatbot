@@ -158,6 +158,26 @@
     border-top: 1px solid var(--border);
     padding-top: 0.75rem;
   }
+  .primary-source {
+    margin-top: 0.9rem;
+    padding: 0.75rem 0.85rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+  }
+  .primary-source .label {
+    display: block;
+    margin-bottom: 0.35rem;
+    font-size: 0.75rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .primary-source a {
+    color: var(--accent);
+    font-weight: 600;
+    word-break: break-all;
+  }
   .sources h3 {
     font-size: 0.8rem;
     text-transform: uppercase;
@@ -177,6 +197,9 @@
     font-size: 0.78rem;
     margin-bottom: 0.25rem;
     word-break: break-all;
+  }
+  .source-item .meta a {
+    color: var(--accent);
   }
   .spinner {
     display: inline-block;
@@ -203,7 +226,7 @@
 
   <section class="panel">
     <h2>Ask a question</h2>
-    <form id="ask-form">
+    <form id="ask-form" data-default-k="{{ default_k }}">
       <label for="question">Question</label>
       <textarea id="question" name="question" required placeholder="e.g. What are the admission requirements?"></textarea>
       <div class="row">
@@ -254,7 +277,7 @@
   const resultPanel = document.getElementById("result-panel");
   const chatLog = document.getElementById("chat-log");
 
-  function appendMessage(role, text, sources = []) {
+  function appendMessage(role, text, sources = [], primarySource = null) {
     const item = document.createElement("div");
     item.className = `message ${role}`;
 
@@ -266,6 +289,25 @@
     const body = document.createElement("div");
     body.textContent = text;
     item.appendChild(body);
+
+    if (role === "assistant" && primarySource && primarySource.url) {
+      const primarySourceWrap = document.createElement("div");
+      primarySourceWrap.className = "primary-source";
+
+      const primarySourceLabel = document.createElement("span");
+      primarySourceLabel.className = "label";
+      primarySourceLabel.textContent = "Best match";
+      primarySourceWrap.appendChild(primarySourceLabel);
+
+      const primarySourceLink = document.createElement("a");
+      primarySourceLink.href = primarySource.url;
+      primarySourceLink.target = "_blank";
+      primarySourceLink.rel = "noopener noreferrer";
+      primarySourceLink.textContent = primarySource.title || primarySource.url;
+      primarySourceWrap.appendChild(primarySourceLink);
+
+      item.appendChild(primarySourceWrap);
+    }
 
     if (role === "assistant" && sources && sources.length > 0) {
       const sourcesWrap = document.createElement("div");
@@ -279,7 +321,17 @@
         sourceItem.className = "source-item";
         const meta = document.createElement("div");
         meta.className = "meta";
-        meta.textContent = `${source.source} — distance ${source.distance.toFixed(3)}`;
+        const sourceHref = source.url || source.source;
+        if (/^https?:\/\//i.test(sourceHref)) {
+          const link = document.createElement("a");
+          link.href = sourceHref;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = source.source || sourceHref;
+          meta.appendChild(link);
+        } else {
+          meta.textContent = source.source || sourceHref;
+        }
         const textPreview = document.createElement("div");
         textPreview.textContent = source.text;
         sourceItem.appendChild(meta);
@@ -299,7 +351,8 @@
     event.preventDefault();
     const questionInput = document.getElementById("question");
     const question = questionInput.value.trim();
-    const k = parseInt(document.getElementById("k").value, 10) || {{ default_k }};
+    const defaultK = parseInt(askForm.dataset.defaultK, 10);
+    const k = parseInt(document.getElementById("k").value, 10) || defaultK;
     if (!question) return;
 
     askBtn.disabled = true;
@@ -317,7 +370,7 @@
       }
       const data = await response.json();
 
-      appendMessage("assistant", data.answer, data.sources || []);
+      appendMessage("assistant", data.answer, data.sources || [], data.primary_source || null);
       clearStatus(askStatus);
       questionInput.value = "";
       questionInput.focus();

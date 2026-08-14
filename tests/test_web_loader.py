@@ -11,8 +11,26 @@ def test_load_source_urls_reads_yaml(tmp_path):
     config.write_text("sources:\n  - https://example.com/a\n  - https://example.com/b\n")
 
     assert web_loader.load_source_urls(config) == [
-        "https://example.com/a",
-        "https://example.com/b",
+        web_loader.SourceConfig(url="https://example.com/a"),
+        web_loader.SourceConfig(url="https://example.com/b"),
+    ]
+
+
+def test_load_source_urls_reads_structured_yaml_entries(tmp_path):
+    config = tmp_path / "sources.yaml"
+    config.write_text(
+        "sources:\n"
+        "  - url: https://example.com/a\n"
+        "    category: admission\n"
+        "    label: Admissions\n"
+    )
+
+    assert web_loader.load_source_urls(config) == [
+        web_loader.SourceConfig(
+            url="https://example.com/a",
+            category="admission",
+            label="Admissions",
+        )
     ]
 
 
@@ -120,6 +138,37 @@ def test_crawl_web_documents_follows_internal_links_and_respects_depth():
         "https://www.uni-trier.de/seed",
         "https://www.uni-trier.de/child",
     }
+
+
+def test_crawl_web_documents_propagates_seed_category_to_nested_links():
+    pages = {
+        "https://www.uni-trier.de/seed": (
+            b'<html><body><a href="/child">child</a></body></html>',
+            "text/html",
+        ),
+        "https://www.uni-trier.de/child": (
+            b"<html><body>Fee details for international students.</body></html>",
+            "text/html",
+        ),
+    }
+
+    def fake_fetch(url, **kwargs):
+        html, content_type = pages[url]
+        response = Mock()
+        response.raise_for_status = Mock()
+        response.headers = {"content-type": content_type}
+        response.content = html
+        return response
+
+    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch):
+        docs = web_loader.crawl_web_documents(
+            [web_loader.SourceConfig(url="https://www.uni-trier.de/seed", category="tuition")],
+            web_loader.CrawlConfig(max_depth=1, allowed_domains=["uni-trier.de"]),
+        )
+
+    nested_doc = next(doc for doc in docs if doc["url"] == "https://www.uni-trier.de/child")
+    assert nested_doc["seed_url"] == "https://www.uni-trier.de/seed"
+    assert nested_doc["category"] == "tuition"
 
 
 def test_crawl_web_documents_visits_each_url_once():

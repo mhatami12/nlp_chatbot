@@ -11,6 +11,16 @@ from app.services.generation import generate_answer
 
 logger = logging.getLogger(__name__)
 
+AMOUNT_QUESTION_PATTERN = re.compile(r"\b(how much|fee|fees|cost|costs|price|pricing|tuition|payment)\b", re.IGNORECASE)
+AMOUNT_VALUE_PATTERN = re.compile(
+    r"(?:[$€£]\s*\d+(?:[.,]\d+)?)|(?:\b\d+(?:[.,]\d+)?\s*(?:€|eur|euros?|usd|dollars?|gbp|pounds?)\b)",
+    re.IGNORECASE,
+)
+MISSING_INFO_PATTERN = re.compile(
+    r"\b(?:not specified|not provided|does not specify|do not specify|does not provide|do not provide|not mentioned|is unavailable|cannot determine)\b",
+    re.IGNORECASE,
+)
+
 # Question keywords mapped to categories
 QUESTION_CATEGORY_KEYWORDS = {
     "admission": r"(apply|application|enroll|enrolment|admission|admit|accepted?|required?|prerequisite)",
@@ -149,9 +159,64 @@ def build_prompt(question: str, hits: list[SourceHit]) -> str:
     return (
         "Answer the user's question using ONLY the context below.\n"
         "Respond with complete, coherent sentences and include all relevant requirements from the context.\n"
+        "If the context does not contain the exact answer, say that explicitly and do not guess.\n"
+        "If the user asks for an amount, fee, or price and the context does not include a numeric value, say that the available sources do not specify the amount.\n"
         f"Context:\n{context}\n\n"
         f"Question: {question}\nAnswer:"
     )
+
+
+def _question_requests_amount(question: str) -> bool:
+    return bool(AMOUNT_QUESTION_PATTERN.search(question))
+
+
+def _context_contains_amount(hits: list[SourceHit]) -> bool:
+    for hit in hits:
+        normalized_text = re.sub(r"\s+", " ", hit.text)
+        if AMOUNT_VALUE_PATTERN.search(normalized_text):
+            return True
+    return False
+
+
+def _answer_acknowledges_missing_information(answer: str) -> bool:
+    return bool(MISSING_INFO_PATTERN.search(answer))
+
+
+def _extract_amount_mentions(hits: list[SourceHit]) -> list[str]:
+    mentions: list[str] = []
+    for hit in hits:
+        normalized_text = re.sub(r"\s+", " ", hit.text)
+        for match in AMOUNT_VALUE_PATTERN.findall(normalized_text):
+            cleaned = match.strip()
+            if cleaned and cleaned not in mentions:
+                mentions.append(cleaned)
+    return mentions
+
+
+def _make_answer_more_robust(question: str, hits: list[SourceHit], answer: str) -> str:
+    if not _question_requests_amount(question):
+        return answer
+
+    context_has_amount = _context_contains_amount(hits)
+
+    if context_has_amount and _answer_acknowledges_missing_information(answer):
+        amount_mentions = _extract_amount_mentions(hits)
+        if len(amount_mentions) == 1:
+            return f"The available sources indicate an evaluation fee of {amount_mentions[0]}."
+        if len(amount_mentions) > 1:
+            joined_amounts = ", ".join(amount_mentions)
+            return f"The available sources mention multiple amounts: {joined_amounts}. Please verify the exact fee on the linked source page."
+
+    if context_has_amount:
+        return answer
+
+    if _answer_acknowledges_missing_information(answer):
+        return answer
+
+    if any("fee" in hit.text.lower() for hit in hits):
+        return "The available sources mention that a fee applies, but they do not specify the amount."
+
+    return "The available sources do not specify the amount."
 
 
 def answer_question(
@@ -172,6 +237,7 @@ def answer_question(
     hits, categories_used = retrieve(collection, question, k, use_category_filter)
     prompt = build_prompt(question, hits)
     answer = generate_answer(prompt)
+    answer = _make_answer_more_robust(question, hits, answer)
     logger.info("Answer pipeline complete")
     return AnswerResult(
         answer=answer,

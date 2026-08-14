@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 from app.services import ingestion
+from app.services.web_loader import SourceConfig
 
 
 class FakeCollection:
@@ -27,7 +28,7 @@ def test_load_all_documents_uses_web_sources_when_available(tmp_path, monkeypatc
         docs = ingestion.load_all_documents(tmp_path)
 
     mock_crawl.assert_called_once()
-    assert mock_crawl.call_args[0][0] == ["https://example.com/a"]
+    assert mock_crawl.call_args[0][0] == [SourceConfig(url="https://example.com/a")]
     assert docs == fake_docs
 
 
@@ -43,6 +44,19 @@ def test_load_all_documents_falls_back_to_local_when_all_sources_fail(tmp_path, 
 
     assert len(docs) == 1
     assert docs[0]["source"] == "faq.txt"
+
+
+def test_load_all_documents_can_refuse_local_fallback_during_refresh(tmp_path, monkeypatch):
+    sources_file = tmp_path / "sources.yaml"
+    sources_file.write_text("sources:\n  - https://example.com/a\n")
+    monkeypatch.setattr(ingestion.settings, "data_sources_file", sources_file)
+
+    with patch("app.services.ingestion.crawl_web_documents", return_value=[]):
+        try:
+            ingestion.load_all_documents(tmp_path, allow_local_fallback=False)
+            assert False, "Expected RemoteSourcesUnavailableError"
+        except ingestion.RemoteSourcesUnavailableError:
+            pass
 
 
 def test_load_all_documents_falls_back_when_no_urls_configured(tmp_path, monkeypatch):
@@ -129,3 +143,15 @@ def test_ensure_ingested_rebuilds_legacy_chunk_strategy(tmp_path):
 
     mock_run.assert_called_once()
     assert result == fake_result
+
+
+def test_ensure_ingested_keeps_existing_collection_when_refresh_sources_unavailable(tmp_path):
+    legacy = {"source": "x", "chunk_strategy": "legacy_v1"}
+    with patch(
+        "app.services.ingestion.run_ingestion",
+        side_effect=ingestion.RemoteSourcesUnavailableError("blocked"),
+    ) as mock_run:
+        result = ingestion.ensure_ingested(FakeCollection(n=5, metadata=legacy), tmp_path)
+
+    mock_run.assert_called_once()
+    assert result is None

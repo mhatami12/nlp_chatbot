@@ -1,8 +1,52 @@
 sources:
-  - https://www.uni-trier.de/en/studies/application-admission/application-english-taught-master-programmes
-  - https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/ORDNUNGEN/PruefungsO/2-MA/FPO_MA/FPO_MA_NatLangProcessing/FPO_MA_NatLangProcessing_1F/FPO_MA_NatLanguageProcessing_1F_2026-02-24.pdf
-  - https://www.uni-trier.de/en/studies/application-admission/application-english-taught-master-programmes/proof-of-english-language-proficiency
-  - https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii/faecher/computerlinguistik-und-digital-humanities/studium/studienangebot/natural-language-processing-master
-  - https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/ORDNUNGEN/PruefungsO/2-MA/FPO_MA/FPO_MA_NatLangProcessing/FPO_MA_NatLangProcessing_1F/FPO_MA_NatLangProc_1F_2020/3_LF_FPO_MSc_NatLanguageProcessing_1F_2026-02-24.pdf
-  - https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/MODULUEBERSICHTEN_QuS/Computerlinguistik___Digital_Humanities/NATLP_MA_1F.pdf
-  - https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/STUDIENVERLAEUFE_QuS/Computerlinguistik__Digital_Humanities/NATLP_MA_1F_Svp.pdf
+  - url: https://www.uni-trier.de/en/studies/application-admission/application-english-taught-master-programmes
+    category: admission
+    label: English-taught master's application
+  - url: https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/ORDNUNGEN/PruefungsO/2-MA/FPO_MA/FPO_MA_NatLangProcessing/FPO_MA_NatLanguageProcessing_1F/FPO_MA_NatLanguageProcessing_1F_2026-02-24.pdf
+    category: programs
+    label: NLP master's examination regulations
+  - url: https://www.uni-trier.de/en/studies/application-admission/application-english-taught-master-programmes/proof-of-english-language-proficiency
+    category: requirements
+    label: English proficiency proof
+  - url: https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii/faecher/computerlinguistik-und-digital-humanities/studium/studienangebot/natural-language-processing-master
+    category: programs
+    label: NLP master's program overview
+  - url: https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/ORDNUNGEN/PruefungsO/2-MA/FPO_MA/FPO_MA_NatLangProcessing/FPO_MA_NatLangProcessing_1F/FPO_MA_NatLangProc_1F_2020/3_LF_FPO_MSc_NatLanguageProcessing_1F_2026-02-24.pdf
+    category: programs
+    label: NLP master's subject regulations
+  - url: https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/MODULUEBERSICHTEN_QuS/Computerlinguistik___Digital_Humanities/NATLP_MA_1F.pdf
+    category: programs
+    label: NLP master's module overview
+  - url: https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/STUDIENVERLAEUFE_QuS/Computerlinguistik__Digital_Humanities/NATLP_MA_1F_Svp.pdf
+    category: programs
+    label: NLP master's study plan
+  - url: https://www.uni-trier.de/en/studies/during-your-studies/examination-offices/examination-information-for-students
+    category: requirements
+    label: Examination information
+  - url: https://www.uni-trier.de/en/studies/application-admission/faq
+    category: contact
+    label: Admission FAQ
+  - url: https://www.uni-trier.de/en/university/directions-contact/contact
+    category: contact
+    label: University contact page
+  - url: https://www.uni-trier.de/en/university/faculties-and-departments/faculty-ii/recognition-of-credits-and-semester-placement/recognition-of-credits-and-semester-placement/other
+    category: requirements
+    label: Recognition of credits
+  - url: https://www.uni-trier.de/universitaet/verwaltung/abteilung-ii-studentische-angelegenheiten/studierendensekretariat-stusek
+    category: contact
+    label: Student administration office
+  - url: https://github.com/cl-trier
+    category: research
+    label: CL Trier GitHub
+  - url: https://www.uni-trier.de/en/studies/range-of-courses/range-of-courses-a-z/english-taught-masters-courses
+    category: programs
+    label: English-taught master's courses
+  - url: https://www.uni-trier.de/en/studies/application-admission/application-english-taught-master-programmes/checklist-application-etms
+    category: admission
+    label: Application checklist
+  - url: https://www.uni-trier.de/en/studies/application-admission/international-applicants/translate-to-englisch-checkliste-docs
+    category: requirements
+    label: Translation checklist for documents
+  - url: https://www.uni-trier.de/en/studium/zielgruppen/studienbewerber/-innen/international-applicants/evaluation-fee-for-international-students
+    category: tuition
+    label: Evaluation fee information
