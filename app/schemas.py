@@ -17,9 +17,16 @@ class SourceHit(BaseModel):
     url: str = Field(default="", description="Source URL")
 
 
+class PrimarySource(BaseModel):
+    title: str
+    url: str
+    category: str = Field(default="general", description="Document category")
+
+
 class AskResponse(BaseModel):
     question: str
     answer: str
     prompt: str
     sources: list[SourceHit]
+    primary_source: PrimarySource | None = None
     categories_used: list[str] = Field(default_factory=list, description="Categories used for retrieval")

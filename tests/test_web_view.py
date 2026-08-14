@@ -18,7 +18,25 @@ def test_index_page_contains_ask_controls():
     body = response.text
     assert 'id="ask-form"' in body
     assert 'id="question"' in body
-    assert 'id="answer"' in body
+    assert 'id="chat-log"' in body
+
+
+def test_index_page_renders_clickable_source_links_without_distance_text():
+    client = TestClient(app)
+    body = client.get("/").text
+
+    assert 'link.href = sourceHref' in body
+    assert 'target = "_blank"' in body
+    assert 'distance.toFixed' not in body
+
+
+def test_index_page_renders_primary_source_block():
+    client = TestClient(app)
+    body = client.get("/").text
+
+    assert 'primarySourceWrap.className = "primary-source"' in body
+    assert 'primarySourceLabel.textContent = "Best match"' in body
+    assert 'data.primary_source || null' in body
 
 
 def test_index_page_has_no_manual_ingest_controls():
