@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_backup_days: int = 14
     cache_dir: Path = BASE_DIR / ".cache"
+    chat_history_db_path: Path = BASE_DIR / "chat_history.db"
 
     model_config = {"env_prefix": "CHATBOT_"}
 

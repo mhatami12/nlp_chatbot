@@ -1,5 +1,9 @@
 .cache/
 chroma_db/
+chat_history.db
+
+# Built frontend served by FastAPI (built from rag-chat-ui/)
+app/static/
 
 # macOS Finder metadata
 .DS_Store

@@ -1,0 +1,48 @@
+export const strings = {
+  de: {
+    newChat: 'Neuer Chat',
+    history: 'VERLAUF',
+    headline: 'Wie kann ich helfen?',
+    subtitle:
+      'Frag mich zu Studiendokumenten, Prüfungsordnungen und Fristen der Universität Trier.',
+    inputPlaceholder: 'Frage an die Wissensdatenbank stellen...',
+    chips: [
+      { emoji: '📝', text: 'Wie kann ich mich bewerben?' },
+      { emoji: '🌐', text: 'Welcher Englischnachweis wird benötigt?' },
+      { emoji: '📚', text: 'Welche Module gehören zum Studiengang?' },
+    ],
+    thinking: 'Denkt nach...',
+    errorMessage: 'Der Assistent ist gerade nicht erreichbar. Bitte versuche es erneut.',
+    sourceSiteName: 'Universität Trier',
+    deleteChat: 'Chat löschen',
+    deleteConfirm: 'Diesen Chat löschen?',
+    confirm: 'Löschen',
+    cancel: 'Abbrechen',
+    deleteError: 'Löschen fehlgeschlagen. Bitte erneut versuchen.',
+    openMenu: 'Menü öffnen',
+    closeMenu: 'Menü schließen',
+  },
+  en: {
+    newChat: 'New chat',
+    history: 'HISTORY',
+    headline: 'How can I help?',
+    subtitle:
+      'Ask me about study documents, examination regulations, and deadlines at Trier University.',
+    inputPlaceholder: 'Ask the knowledge base a question...',
+    chips: [
+      { emoji: '📝', text: 'How can I apply?' },
+      { emoji: '🌐', text: 'What English proficiency proof is required?' },
+      { emoji: '📚', text: 'Which modules are part of the program?' },
+    ],
+    thinking: 'Thinking...',
+    errorMessage: "Couldn't reach the assistant. Try again.",
+    sourceSiteName: 'Trier University',
+    deleteChat: 'Delete chat',
+    deleteConfirm: 'Delete this chat?',
+    confirm: 'Delete',
+    cancel: 'Cancel',
+    deleteError: "Couldn't delete. Try again.",
+    openMenu: 'Open menu',
+    closeMenu: 'Close menu',
+  },
+};

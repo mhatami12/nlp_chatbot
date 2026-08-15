@@ -1,10 +1,12 @@
 import logging
 import re
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
+from app.api.deps import DeviceSession, get_device_and_session
 from app.chroma_client import get_collection
 from app.config import settings
+from app.db import ensure_session, insert_message
 from app.schemas import AskRequest, AskResponse, PrimarySource
 from app.services.generation import GenerationError
 from app.services.gpa_conversion import try_answer_gpa_conversion
@@ -63,50 +65,71 @@ def _select_primary_source(result, question: str) -> PrimarySource | None:
     )
 
 
+def _persist_exchange(
+    ids: DeviceSession, lang: str, question: str, answer: str, source: PrimarySource | None
+) -> None:
+    ensure_session(ids.session_id, ids.device_id, question)
+    insert_message(ids.session_id, lang, "user", question)
+    insert_message(
+        ids.session_id,
+        lang,
+        "assistant",
+        answer,
+        source_label=source.title if source else None,
+        source_url=source.url if source else None,
+    )
+
+
 @router.post("/ask", response_model=AskResponse)
-def ask(request: AskRequest) -> AskResponse:
+def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session)) -> AskResponse:
     logger.info(
-        "Received /ask request: question=%r k=%d use_category_filter=%s",
-        request.question,
+        "Received /ask request: query=%r k=%d use_category_filter=%s",
+        request.query,
         request.k,
         request.use_category_filter,
     )
     collection = get_collection()
 
-    gpa_answer = try_answer_gpa_conversion(request.question)
+    gpa_answer = try_answer_gpa_conversion(request.query)
     if gpa_answer is not None:
-        return AskResponse(
-            question=request.question,
+        ask_response = AskResponse(
+            question=request.query,
             answer=gpa_answer,
             prompt="Deterministic GPA conversion",
             sources=[],
             primary_source=None,
+            source=None,
             categories_used=["calculator"],
         )
+    else:
+        try:
+            ensure_ingested(collection, settings.data_dir)
+        except FileNotFoundError as exc:
+            logger.error("Automatic ingestion failed: %s", exc)
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    try:
-        ensure_ingested(collection, settings.data_dir)
-    except FileNotFoundError as exc:
-        logger.error("Automatic ingestion failed: %s", exc)
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        try:
+            result = answer_question(collection, request.query, request.k, request.use_category_filter)
+        except EmptyCollectionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GenerationError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    try:
-        result = answer_question(collection, request.question, request.k, request.use_category_filter)
-    except EmptyCollectionError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except GenerationError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        logger.info(
+            "Answered /ask request with %d source(s) from categories: %s",
+            len(result.sources),
+            result.categories_used,
+        )
+        primary_source = _select_primary_source(result, request.query)
+        ask_response = AskResponse(
+            question=request.query,
+            answer=result.answer,
+            prompt=result.prompt,
+            sources=result.sources,
+            primary_source=primary_source,
+            source=primary_source,
+            categories_used=result.categories_used,
+        )
 
-    logger.info(
-        "Answered /ask request with %d source(s) from categories: %s",
-        len(result.sources),
-        result.categories_used,
-    )
-    return AskResponse(
-        question=request.question,
-        answer=result.answer,
-        prompt=result.prompt,
-        sources=result.sources,
-        primary_source=_select_primary_source(result, request.question),
-        categories_used=result.categories_used,
-    )
+    _persist_exchange(ids, request.lang, request.query, ask_response.answer, ask_response.source)
+    return ask_response

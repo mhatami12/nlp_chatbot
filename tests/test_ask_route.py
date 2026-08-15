@@ -46,7 +46,7 @@ def test_ask_triggers_automatic_ingestion_before_answering():
     with patch("app.api.routes.ask.get_collection", return_value=fake_collection), \
          patch("app.api.routes.ask.ensure_ingested") as mock_ensure, \
          patch("app.api.routes.ask.answer_question", return_value=_fake_answer()):
-        response = client.post("/ask", json={"question": "What is the answer?"})
+        response = client.post("/api/ask", json={"query": "What is the answer?"})
 
     assert response.status_code == 200
     mock_ensure.assert_called_once()
@@ -63,7 +63,7 @@ def test_ask_skips_ingestion_work_when_knowledge_base_already_up_to_date():
     with patch("app.api.routes.ask.get_collection", return_value=fake_collection), \
          patch("app.api.routes.ask.ensure_ingested", return_value=None) as mock_ensure, \
          patch("app.api.routes.ask.answer_question", return_value=_fake_answer()) as mock_answer:
-        response = client.post("/ask", json={"question": "What is the answer?"})
+        response = client.post("/api/ask", json={"query": "What is the answer?"})
 
     assert response.status_code == 200
     mock_ensure.assert_called_once()
@@ -77,7 +77,7 @@ def test_ask_prefers_primary_source_that_best_matches_question():
     with patch("app.api.routes.ask.get_collection", return_value=fake_collection), \
          patch("app.api.routes.ask.ensure_ingested", return_value=None), \
          patch("app.api.routes.ask.answer_question", return_value=_fee_answer()):
-        response = client.post("/ask", json={"question": "How much is the admission fee?"})
+        response = client.post("/api/ask", json={"query": "How much is the admission fee?"})
 
     assert response.status_code == 200
     body = response.json()
@@ -91,7 +91,7 @@ def test_ask_returns_503_when_automatic_ingestion_finds_no_resources():
 
     with patch("app.api.routes.ask.get_collection", return_value=fake_collection), \
          patch("app.api.routes.ask.ensure_ingested", side_effect=FileNotFoundError("no sources")):
-        response = client.post("/ask", json={"question": "What is the answer?"})
+        response = client.post("/api/ask", json={"query": "What is the answer?"})
 
     assert response.status_code == 503
 
@@ -109,7 +109,7 @@ def test_ask_handles_gpa_conversion_without_retrieval_pipeline():
     with patch("app.api.routes.ask.get_collection", return_value=fake_collection), \
          patch("app.api.routes.ask.ensure_ingested") as mock_ensure, \
          patch("app.api.routes.ask.answer_question") as mock_answer:
-        response = client.post("/ask", json={"question": "Convert 3.5/4.0 GPA to German GPA"})
+        response = client.post("/api/ask", json={"query": "Convert 3.5/4.0 GPA to German GPA"})
 
     assert response.status_code == 200
     body = response.json()
