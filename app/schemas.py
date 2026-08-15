@@ -4,7 +4,8 @@ from app.config import settings
 
 
 class AskRequest(BaseModel):
-    question: str = Field(..., min_length=1)
+    query: str = Field(..., min_length=1)
+    lang: str = Field(default="de")
     k: int = Field(default=settings.default_k, ge=1, le=20)
     use_category_filter: bool = Field(default=True, description="Use category-aware retrieval")
 
@@ -29,4 +30,45 @@ class AskResponse(BaseModel):
     prompt: str
     sources: list[SourceHit]
     primary_source: PrimarySource | None = None
+    source: PrimarySource | None = None
     categories_used: list[str] = Field(default_factory=list, description="Categories used for retrieval")
+
+
+class MessageOut(BaseModel):
+    role: str
+    content: str
+    source_label: str | None = None
+    source_url: str | None = None
+    created_at: str
+
+
+class HistoryResponse(BaseModel):
+    session_id: str | None
+    messages: list[MessageOut]
+
+
+class SessionSummary(BaseModel):
+    session_id: str
+    created_at: str
+    preview: str | None = None
+
+
+class SessionsResponse(BaseModel):
+    sessions: list[SessionSummary]
+
+
+class NewSessionResponse(BaseModel):
+    session_id: str
+
+
+class DeleteSessionResponse(BaseModel):
+    was_active: bool
+
+
+class SuggestedQuestion(BaseModel):
+    emoji: str
+    text: str
+
+
+class SuggestedQuestionsResponse(BaseModel):
+    questions: list[SuggestedQuestion]

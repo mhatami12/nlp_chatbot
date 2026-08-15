@@ -347,3 +347,74 @@ For questions or issues:
 2. Enable debug logging in `app/logging_config.py`
 3. Review the improved test files in `tests/` directory
 4. Check this documentation for troubleshooting tips
+
+---
+
+## Frontend/Backend Split & Chat History (feature/frontend-updates)
+
+### 1. **Standalone React Frontend**
+
+The server-rendered Jinja2 UI (`app/api/routes/web.py`, `app/templates/`, `app/static/index.html`) has been replaced with a standalone Vite + React single-page app in a new top-level `rag-chat-ui/` directory.
+
+**What changed:**
+- `app/api/routes/web.py` removed; `app/main.py` now mounts the built SPA as static files at `/` instead of rendering a template.
+- All API routes moved under an `/api` prefix (`app/main.py`): `/api/ask`, `/api/history`, `/api/sessions`, `/api/suggested-questions`, etc.
+- New `rag-chat-ui/` project: `App.jsx` (top-level state/data fetching), `Sidebar.jsx` (chat history list + new-chat button), `ChatMain.jsx` (message thread, input bar, source citation chip), `LanguageSwitch.jsx` (DE/EN toggle), `i18n/strings.js` (translated UI strings), plus standard Vite scaffolding (`vite.config.js`, `index.html`, `package.json`).
+- The frontend calls the backend via `fetch('/api/...', { credentials: 'include' })` so the device/session cookies (see below) are sent with every request.
+
+### 2. **Anonymous Device & Session Cookies (Chat History Persistence)**
+
+Chat history is now persisted per anonymous device/session, without any login system.
+
+**How it works (`app/api/deps.py`):**
+- `get_device_id()` reads/sets a `device_id` cookie (random UUID, ~1 year max-age, `httponly`, `samesite=lax`, `secure` when served over HTTPS). This identifies a browser long-term.
+- `get_device_and_session()` additionally reads/sets a `session_id` cookie (random UUID, session-length — no `max_age`, so it clears when the browser closes). This identifies one conversation.
+- Both are FastAPI dependencies (`Depends(...)`) injected into route handlers, so cookies are read and (if missing) written transparently on the first request.
+
+**Storage (`app/db.py`):**
+- New SQLite database (path configurable via `chat_history_db_path` in `app/config.py`, default `chat_history.db`) with two tables:
+  - `sessions(session_id, device_id, created_at, preview)`
+  - `messages(id, session_id, lang, role, content, source_label, source_url, created_at)`
+- `ensure_session()` creates the session row (with a short preview of the first question) the first time a session actually gets a message, using `INSERT OR IGNORE` so later messages never overwrite the preview.
+- `insert_message()` stores each user/assistant turn, including which source (if any) was cited.
+
+**New endpoints (`app/api/routes/sessions.py`):**
+- `GET /api/history?lang=` — messages for the current session/language.
+- `GET /api/sessions` — all past sessions for this device.
+- `POST /api/sessions/new` — starts a new session (rotates the `session_id` cookie).
+- `GET /api/sessions/{session_id}/messages` — messages for a specific past session (404s if it doesn't belong to this device).
+- `DELETE /api/sessions/{session_id}` — deletes a session; clears the cookie if it was the active one.
+
+### 3. **Source Citation Chip**
+
+`/ask` now selects and returns a single best "primary source" alongside the full source list, so the UI can show one clean citation instead of a raw list.
+
+- `app/api/routes/ask.py`: `_select_primary_source()` / `_score_primary_source_candidate()` rank candidate sources by whether they match a fee/amount-style question (via a currency/amount regex), whether their category matches the categories used for retrieval, and embedding distance — then dedupe by URL.
+- `app/schemas.py`: `AskResponse` gained a `source` field (alias of `primary_source`) carrying `title`/`url`/`category`.
+- Frontend (`ChatMain.jsx`): renders this as a clickable `.source-chip` pill under the assistant's message, showing the site icon and source name, linking to `message.source.url`.
+
+### 4. **Suggested Questions (FAQ Starter Prompts)**
+
+New `GET /api/suggested-questions?lang=` endpoint (`app/api/routes/suggested_questions.py`) returns a short list of example questions (with emoji) to show as clickable starter chips on an empty chat. Currently a **static, hand-written DE/EN dictionary** — not dynamically extracted from the knowledge base — so it should be treated as a first pass rather than a full FAQ-mining feature.
+
+### 5. **Responsive / Mobile Layout**
+
+`rag-chat-ui/src/index.css` adds a full responsive layout pass:
+- `@media (max-width: 768px)`: sidebar becomes an off-canvas drawer (`position: fixed`, slide-in via `transform: translateX`), with a hamburger button to open it, a close button and backdrop overlay to dismiss it, and 44px-minimum tap targets on buttons/inputs per iOS/Android guidance (also bumps the search input to 16px font to stop iOS Safari's auto-zoom-on-focus).
+- `@media (max-width: 480px)`: further tightens padding/spacing for small phone screens.
+
+### 6. **Request Schema Rename**
+
+`AskRequest.question` was renamed to `AskRequest.query`, and a `lang` field (default `"de"`) was added so the language of each question/answer pair can be recorded alongside it in chat history.
+
+---
+
+### Not Included in This Branch
+
+A few items sometimes associated with this work are **not** present in `feature/frontend-updates` (verified via `git diff main` and a full-history search — no matches on any branch):
+
+- **Switching generation from Ollama/flan-t5-large to Hugging Face Qwen** (Qwen3.5-9B / Qwen2.5-3B-Instruct) — `app/config.py` still sets `model_name = "google/flan-t5-large"` and `app/services/model_provider.py` is unchanged, still using `AutoModelForSeq2SeqLM`.
+- **Generation reliability fixes** (dynamic pad/eos token handling, `repetition_penalty`, chat-template prompting, `do_sample=False`, `<think>` tag stripping, generation timeout, startup warm-up) — none of this exists in `app/services/generation.py` or `model_provider.py` on this branch.
+- **Language-mismatch detection/handling** — `lang` is stored alongside messages but there's no detection or correction logic for a mismatched question/answer language anywhere in the backend.
+
+If this work was done, it isn't in this repository/branch yet and should be added separately before documenting it here.
