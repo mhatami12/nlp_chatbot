@@ -64,7 +64,7 @@ There is no separate ingestion endpoint. Every `POST /ask` call first calls
 ## Running the server
 
 ```bash
-uvicorn app.main:app --reload
+uvicorn main:app --reload
 ```
 
 The API is now available at `http://127.0.0.1:8000`. Interactive docs (Swagger UI) are
@@ -127,8 +127,8 @@ All settings are environment variables prefixed with `CHATBOT_`, defined in `app
 Example: switch to a smaller/larger model without editing code:
 
 ```bash
-CHATBOT_MODEL_NAME=google/flan-t5-small uvicorn app.main:app --reload
-CHATBOT_MODEL_NAME=google/flan-t5-base uvicorn app.main:app --reload
+CHATBOT_MODEL_NAME=google/flan-t5-small uvicorn main:app --reload
+CHATBOT_MODEL_NAME=google/flan-t5-base uvicorn main:app --reload
 ```
 
 ## Performance notes
@@ -227,7 +227,7 @@ curl -X POST http://127.0.0.1:8000/ask \
 ```bash
 # 1. Start the API (the model downloads from the HF Hub on first /ask call)
 source .venv/bin/activate
-uvicorn app.main:app --reload
+uvicorn main:app --reload
 
 # 2. Ask questions — the knowledge base is crawled and embedded automatically on first use,
 #    and re-crawled automatically whenever data_sources.yaml or CHATBOT_CRAWL_* settings change.

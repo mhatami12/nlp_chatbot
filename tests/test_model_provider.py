@@ -1,6 +1,6 @@
 from unittest.mock import MagicMock, patch
 
-from app.services.model_provider import ModelProvider, _resolve_device, get_model_provider
+from src.llm.model_provider import ModelProvider, _resolve_device, get_model_provider
 
 
 def test_resolve_device_passes_through_explicit_device():
@@ -9,14 +9,14 @@ def test_resolve_device_passes_through_explicit_device():
 
 
 def test_resolve_device_auto_falls_back_to_cpu_when_no_accelerator():
-    with patch("app.services.model_provider.torch.cuda.is_available", return_value=False), patch(
-        "app.services.model_provider.torch.backends.mps.is_available", return_value=False
+    with patch("src.llm.model_provider.torch.cuda.is_available", return_value=False), patch(
+        "src.llm.model_provider.torch.backends.mps.is_available", return_value=False
     ):
         assert _resolve_device("auto") == "cpu"
 
 
 def test_resolve_device_auto_prefers_cuda():
-    with patch("app.services.model_provider.torch.cuda.is_available", return_value=True):
+    with patch("src.llm.model_provider.torch.cuda.is_available", return_value=True):
         assert _resolve_device("auto") == "cuda"
 
 
@@ -26,9 +26,9 @@ def test_model_provider_loads_tokenizer_and_model_lazily_and_caches():
     fake_model.to.return_value = fake_model
 
     with patch(
-        "app.services.model_provider.AutoTokenizer.from_pretrained", return_value=fake_tokenizer
+        "src.llm.model_provider.AutoTokenizer.from_pretrained", return_value=fake_tokenizer
     ) as mock_tok, patch(
-        "app.services.model_provider.AutoModelForSeq2SeqLM.from_pretrained", return_value=fake_model
+        "src.llm.model_provider.AutoModelForSeq2SeqLM.from_pretrained", return_value=fake_model
     ) as mock_model:
         provider = ModelProvider(model_name="google/flan-t5-small", device="cpu", max_new_tokens=32)
 
@@ -58,8 +58,8 @@ def test_model_provider_generate_uses_configured_model_name_no_hardcoding():
     fake_model.generate.return_value = [[1, 2, 3]]
 
     with patch(
-        "app.services.model_provider.AutoTokenizer.from_pretrained", return_value=fake_tokenizer
-    ), patch("app.services.model_provider.AutoModelForSeq2SeqLM.from_pretrained", return_value=fake_model):
+        "src.llm.model_provider.AutoTokenizer.from_pretrained", return_value=fake_tokenizer
+    ), patch("src.llm.model_provider.AutoModelForSeq2SeqLM.from_pretrained", return_value=fake_model):
         provider = ModelProvider(model_name="google/flan-t5-base", device="cpu", max_new_tokens=64)
         answer = provider.generate("Question: what time do you open?\nAnswer:")
 
@@ -71,7 +71,7 @@ def test_model_provider_generate_uses_configured_model_name_no_hardcoding():
 
 def test_get_model_provider_reads_model_name_from_settings_not_hardcoded():
     get_model_provider.cache_clear()
-    with patch("app.services.model_provider.settings") as fake_settings:
+    with patch("src.llm.model_provider.settings") as fake_settings:
         fake_settings.model_name = "google/flan-t5-base"
         fake_settings.device = "cpu"
         fake_settings.max_new_tokens = 128
@@ -88,7 +88,7 @@ def test_model_provider_falls_back_to_cpu_when_mps_load_fails():
     fake_model.to.side_effect = [RuntimeError("meta tensor"), fake_model]
 
     with patch(
-        "app.services.model_provider.AutoModelForSeq2SeqLM.from_pretrained", return_value=fake_model
+        "src.llm.model_provider.AutoModelForSeq2SeqLM.from_pretrained", return_value=fake_model
     ) as mock_model:
         provider = ModelProvider(model_name="google/flan-t5-small", device="mps", max_new_tokens=32)
         model = provider.load_model()
@@ -110,9 +110,9 @@ def test_model_provider_falls_back_to_cpu_when_mps_generation_fails():
     fake_model.generate.side_effect = [RuntimeError("meta tensor"), [[1, 2, 3]]]
 
     with patch(
-        "app.services.model_provider.AutoTokenizer.from_pretrained", return_value=fake_tokenizer
+        "src.llm.model_provider.AutoTokenizer.from_pretrained", return_value=fake_tokenizer
     ), patch(
-        "app.services.model_provider.AutoModelForSeq2SeqLM.from_pretrained", return_value=fake_model
+        "src.llm.model_provider.AutoModelForSeq2SeqLM.from_pretrained", return_value=fake_model
     ):
         provider = ModelProvider(model_name="google/flan-t5-small", device="mps", max_new_tokens=32)
         answer = provider.generate("Question: test?\nAnswer:")

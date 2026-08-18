@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
-from app.services import ingestion
-from app.services.web_loader import SourceConfig
+from src.ingestion import ingestion
+from src.ingestion.web_loader import SourceConfig
 
 
 class FakeCollection:
@@ -24,7 +24,7 @@ def test_load_all_documents_uses_web_sources_when_available(tmp_path, monkeypatc
     monkeypatch.setattr(ingestion.settings, "data_sources_file", sources_file)
 
     fake_docs = [{"id": "a", "text": "hello", "source": "https://example.com/a"}]
-    with patch("app.services.ingestion.crawl_web_documents", return_value=fake_docs) as mock_crawl:
+    with patch("src.ingestion.ingestion.crawl_web_documents", return_value=fake_docs) as mock_crawl:
         docs = ingestion.load_all_documents(tmp_path)
 
     mock_crawl.assert_called_once()
@@ -39,7 +39,7 @@ def test_load_all_documents_falls_back_to_local_when_all_sources_fail(tmp_path, 
 
     (tmp_path / "faq.txt").write_text("Local fallback content.")
 
-    with patch("app.services.ingestion.crawl_web_documents", return_value=[]):
+    with patch("src.ingestion.ingestion.crawl_web_documents", return_value=[]):
         docs = ingestion.load_all_documents(tmp_path)
 
     assert len(docs) == 1
@@ -51,7 +51,7 @@ def test_load_all_documents_can_refuse_local_fallback_during_refresh(tmp_path, m
     sources_file.write_text("sources:\n  - https://example.com/a\n")
     monkeypatch.setattr(ingestion.settings, "data_sources_file", sources_file)
 
-    with patch("app.services.ingestion.crawl_web_documents", return_value=[]):
+    with patch("src.ingestion.ingestion.crawl_web_documents", return_value=[]):
         try:
             ingestion.load_all_documents(tmp_path, allow_local_fallback=False)
             assert False, "Expected RemoteSourcesUnavailableError"
@@ -84,7 +84,7 @@ def test_chunk_text_preserves_paragraph_starts():
 
 
 def test_run_ingestion_end_to_end_with_real_chroma(tmp_path, monkeypatch):
-    from app.chroma_client import get_embedding_function
+    from src.vectordb.chroma_client import get_embedding_function
 
     import chromadb
 
@@ -119,7 +119,7 @@ def test_needs_ingestion_false_when_collection_has_documents():
 
 
 def test_ensure_ingested_skips_when_already_up_to_date(tmp_path):
-    with patch("app.services.ingestion.run_ingestion") as mock_run:
+    with patch("src.ingestion.ingestion.run_ingestion") as mock_run:
         result = ingestion.ensure_ingested(FakeCollection(n=5), tmp_path)
 
     mock_run.assert_not_called()
@@ -128,7 +128,7 @@ def test_ensure_ingested_skips_when_already_up_to_date(tmp_path):
 
 def test_ensure_ingested_runs_when_empty(tmp_path):
     fake_result = ingestion.IngestionResult(documents=2, chunks=4)
-    with patch("app.services.ingestion.run_ingestion", return_value=fake_result) as mock_run:
+    with patch("src.ingestion.ingestion.run_ingestion", return_value=fake_result) as mock_run:
         result = ingestion.ensure_ingested(FakeCollection(n=0), tmp_path)
 
     mock_run.assert_called_once()
@@ -138,7 +138,7 @@ def test_ensure_ingested_runs_when_empty(tmp_path):
 def test_ensure_ingested_rebuilds_legacy_chunk_strategy(tmp_path):
     fake_result = ingestion.IngestionResult(documents=1, chunks=2)
     legacy = {"source": "x", "chunk_strategy": "legacy_v1"}
-    with patch("app.services.ingestion.run_ingestion", return_value=fake_result) as mock_run:
+    with patch("src.ingestion.ingestion.run_ingestion", return_value=fake_result) as mock_run:
         result = ingestion.ensure_ingested(FakeCollection(n=5, metadata=legacy), tmp_path)
 
     mock_run.assert_called_once()
@@ -148,7 +148,7 @@ def test_ensure_ingested_rebuilds_legacy_chunk_strategy(tmp_path):
 def test_ensure_ingested_keeps_existing_collection_when_refresh_sources_unavailable(tmp_path):
     legacy = {"source": "x", "chunk_strategy": "legacy_v1"}
     with patch(
-        "app.services.ingestion.run_ingestion",
+        "src.ingestion.ingestion.run_ingestion",
         side_effect=ingestion.RemoteSourcesUnavailableError("blocked"),
     ) as mock_run:
         result = ingestion.ensure_ingested(FakeCollection(n=5, metadata=legacy), tmp_path)

@@ -1,5 +1,6 @@
-from app.schemas import SourceHit
-from app.services.retrieval import _make_answer_more_robust, build_prompt
+from src.api.schemas import SourceHit
+from src.prompts.prompts import build_prompt
+from src.retrieval.retrieval import _make_answer_more_robust
 
 
 def test_build_prompt_requires_missing_information_when_context_is_incomplete():

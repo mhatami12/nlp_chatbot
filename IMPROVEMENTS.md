@@ -250,11 +250,11 @@ Return Response with Categories Used
 
 ```bash
 cd /Users/naimanodi/Desktop/NLP_Chatbot/nlp_chatbot
-python3 -m py_compile app/services/web_loader.py
-python3 -m py_compile app/services/ingestion.py
-python3 -m py_compile app/services/retrieval.py
-python3 -m py_compile app/schemas.py
-python3 -m py_compile app/api/routes/ask.py
+python3 -m py_compile src/ingestion/web_loader.py
+python3 -m py_compile src/ingestion/ingestion.py
+python3 -m py_compile src/retrieval/retrieval.py
+python3 -m py_compile src/api/schemas.py
+python3 -m py_compile src/api/routes/ask.py
 ```
 
 ### Run the Server
@@ -262,7 +262,7 @@ python3 -m py_compile app/api/routes/ask.py
 ```bash
 cd /Users/naimanodi/Desktop/NLP_Chatbot/nlp_chatbot/nlp_chatbot
 source .venv/bin/activate
-uvicorn app.main:app --reload
+uvicorn main:app --reload
 ```
 
 ### Test Categorization
