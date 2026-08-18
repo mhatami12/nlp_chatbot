@@ -1,6 +1,6 @@
 import pytest
 
-from app import db
+from src.services import db
 
 
 @pytest.fixture(autouse=True)

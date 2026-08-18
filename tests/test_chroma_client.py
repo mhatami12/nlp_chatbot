@@ -2,8 +2,8 @@ from pathlib import Path
 
 from chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 import ONNXMiniLM_L6_V2
 
-from app.chroma_client import get_collection
-from app.config import settings
+from src.vectordb.chroma_client import get_collection
+from src.config import settings
 
 
 def test_chroma_onnx_cache_uses_project_directory():

@@ -5,7 +5,7 @@ Run explicitly with:
 """
 import pytest
 
-from app.services.model_provider import ModelProvider
+from src.llm.model_provider import ModelProvider
 
 pytestmark = pytest.mark.model
 

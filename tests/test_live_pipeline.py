@@ -8,9 +8,9 @@ from pathlib import Path
 import chromadb
 import pytest
 
-from app.config import settings
-from app.services import ingestion
-from app.services.web_loader import load_source_urls
+from src.config import settings
+from src.ingestion import ingestion
+from src.ingestion.web_loader import load_source_urls
 
 pytestmark = pytest.mark.live
 

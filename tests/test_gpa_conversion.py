@@ -1,4 +1,4 @@
-from app.services.gpa_conversion import try_answer_gpa_conversion
+from src.services.gpa_conversion import try_answer_gpa_conversion
 
 
 def test_non_gpa_question_returns_none():

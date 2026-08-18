@@ -3,7 +3,7 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 
-from app.services import web_loader
+from src.ingestion import web_loader
 
 
 def test_load_source_urls_reads_yaml(tmp_path):
@@ -127,7 +127,7 @@ def test_crawl_web_documents_follows_internal_links_and_respects_depth():
         response.content = html
         return response
 
-    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch):
+    with patch("src.ingestion.web_loader._fetch_url", side_effect=fake_fetch):
         docs = web_loader.crawl_web_documents(
             ["https://www.uni-trier.de/seed"],
             web_loader.CrawlConfig(max_depth=1, allowed_domains=["uni-trier.de"]),
@@ -160,7 +160,7 @@ def test_crawl_web_documents_propagates_seed_category_to_nested_links():
         response.content = html
         return response
 
-    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch):
+    with patch("src.ingestion.web_loader._fetch_url", side_effect=fake_fetch):
         docs = web_loader.crawl_web_documents(
             [web_loader.SourceConfig(url="https://www.uni-trier.de/seed", category="tuition")],
             web_loader.CrawlConfig(max_depth=1, allowed_domains=["uni-trier.de"]),
@@ -182,7 +182,7 @@ def test_crawl_web_documents_visits_each_url_once():
         response.content = b'<html><body><a href="/a">a</a><a href="/b">b</a></body></html>'
         return response
 
-    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch):
+    with patch("src.ingestion.web_loader._fetch_url", side_effect=fake_fetch):
         web_loader.crawl_web_documents(
             ["https://www.uni-trier.de/a", "https://www.uni-trier.de/b"],
             web_loader.CrawlConfig(max_depth=2, allowed_domains=["uni-trier.de"]),
@@ -207,7 +207,7 @@ def test_crawl_web_documents_dedupes_trailing_slash_variants_across_links():
         )
         return response
 
-    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch) as mock_fetch:
+    with patch("src.ingestion.web_loader._fetch_url", side_effect=fake_fetch) as mock_fetch:
         docs = web_loader.crawl_web_documents(
             ["https://www.uni-trier.de/seed"],
             web_loader.CrawlConfig(max_depth=1),
@@ -226,7 +226,7 @@ def test_crawl_web_documents_skips_excluded_urls():
         response.content = b'<html><body><a href="/blocked">blocked</a></body></html>'
         return response
 
-    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch) as mock_fetch:
+    with patch("src.ingestion.web_loader._fetch_url", side_effect=fake_fetch) as mock_fetch:
         web_loader.crawl_web_documents(
             ["https://www.uni-trier.de/seed"],
             web_loader.CrawlConfig(max_depth=1, excluded_urls=["/blocked"]),
@@ -244,7 +244,7 @@ def test_crawl_web_documents_stops_recursing_past_max_depth():
         response.content = b'<html><body><a href="/next">next</a></body></html>'
         return response
 
-    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch) as mock_fetch:
+    with patch("src.ingestion.web_loader._fetch_url", side_effect=fake_fetch) as mock_fetch:
         web_loader.crawl_web_documents(
             ["https://www.uni-trier.de/seed"],
             web_loader.CrawlConfig(max_depth=0),
@@ -262,7 +262,7 @@ def test_crawl_web_documents_respects_max_pages_safety_cap():
         response.content = f'<html><body><a href="/{n + 1}">next</a></body></html>'.encode()
         return response
 
-    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch):
+    with patch("src.ingestion.web_loader._fetch_url", side_effect=fake_fetch):
         docs = web_loader.crawl_web_documents(
             ["https://www.uni-trier.de/0"],
             web_loader.CrawlConfig(max_depth=100, max_pages=3),
