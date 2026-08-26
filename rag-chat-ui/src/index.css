@@ -22,7 +22,7 @@ body {
 
 #root {
   display: flex;
-  min-height: 100vh;
+  height: 100vh;
 }
 
 .sidebar {
@@ -78,6 +78,9 @@ body {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 .history-entry {
   display: flex;
@@ -357,29 +360,6 @@ body {
   color: var(--uni-blue);
 }
 
-.lang-switch {
-  position: absolute;
-  top: 20px;
-  right: 24px;
-  display: flex;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  overflow: hidden;
-  font-size: 12px;
-  font-weight: 600;
-}
-.lang-switch button {
-  border: none;
-  background: var(--paper);
-  color: var(--muted);
-  padding: 6px 12px;
-  cursor: pointer;
-}
-.lang-switch button.active {
-  background: var(--uni-blue);
-  color: #fff;
-}
-
 /* Tablet and below: the sidebar leaves the flex flow and becomes an
    off-canvas drawer (fixed, translated out of view, revealed by adding
    .open) instead of just disappearing - the hamburger button + backdrop
@@ -445,8 +425,8 @@ body {
   }
 
   /* First message bubble would otherwise render right under the
-     hamburger/lang-switch buttons once the sidebar is off-canvas and the
-     thread fills the full width. */
+     hamburger button once the sidebar is off-canvas and the thread fills
+     the full width. */
   .main.chat-active {
     padding-top: 76px;
   }
@@ -474,10 +454,6 @@ body {
     min-height: 40px;
     display: flex;
     align-items: center;
-    padding: 10px 14px;
-  }
-  .lang-switch button {
-    min-height: 40px;
     padding: 10px 14px;
   }
   .send-btn {
@@ -521,10 +497,6 @@ body {
   }
   .chip {
     font-size: 12px;
-  }
-  .lang-switch {
-    top: 12px;
-    right: 12px;
   }
   .hamburger-btn {
     top: 12px;

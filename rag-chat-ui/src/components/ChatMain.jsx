@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { Menu } from 'lucide-react';
-import LanguageSwitch from './LanguageSwitch.jsx';
 
-function ChatMain({ t, lang, onLangChange, messages, setMessages, activeSessionId, onOpenSidebar }) {
+function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('idle'); // idle | loading | result | error
   const [error, setError] = useState('');
   const [chips, setChips] = useState(t.chips);
   const threadRef = useRef(null);
+  const bottomRef = useRef(null);
+  // Whether the thread is scrolled at (or near) the bottom - auto-scroll
+  // only follows new/growing content while this is true, so a user who has
+  // scrolled up to reread earlier messages doesn't get yanked back down.
+  const isPinnedToBottomRef = useRef(true);
   const isEmpty = messages.length === 0;
   // Always-fresh mirror of activeSessionId for use inside async callbacks -
   // see submitQuestion, which captures the session a question was asked in
@@ -24,6 +28,9 @@ function ChatMain({ t, lang, onLangChange, messages, setMessages, activeSessionI
     askAbortRef.current?.abort();
     setStatus('idle');
     setError('');
+    // A freshly-selected session should start pinned, regardless of where
+    // the previous session's thread happened to be scrolled.
+    isPinnedToBottomRef.current = true;
   }, [activeSessionId]);
 
   // Suggested questions are grounded in the actual ingested content (see
@@ -34,7 +41,7 @@ function ChatMain({ t, lang, onLangChange, messages, setMessages, activeSessionI
     const controller = new AbortController();
     setChips(t.chips);
 
-    fetch(`/api/suggested-questions?lang=${lang}`, { credentials: 'include', signal: controller.signal })
+    fetch('/api/suggested-questions', { credentials: 'include', signal: controller.signal })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`status ${res.status}`))))
       .then((data) => {
         if (Array.isArray(data.questions) && data.questions.length > 0) {
@@ -50,14 +57,32 @@ function ChatMain({ t, lang, onLangChange, messages, setMessages, activeSessionI
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lang]);
+  }, []);
 
-  useEffect(() => {
+  // Within a few pixels of the bottom still counts as "at the bottom" -
+  // exact equality is unreliable across browsers/zoom levels due to
+  // subpixel layout rounding.
+  const NEAR_BOTTOM_PX = 48;
+
+  const handleThreadScroll = () => {
     const container = threadRef.current;
-    if (container) {
-      container.scrollTop = container.scrollHeight;
-    }
-  }, [messages, status]);
+    if (!container) return;
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    isPinnedToBottomRef.current = distanceFromBottom <= NEAR_BOTTOM_PX;
+  };
+
+  // Follows the thread down as it grows - keyed on the last message's own
+  // text (not just the messages array or its length) so this re-fires as
+  // that message's content is updated in place (e.g. streamed tokens, or
+  // the loading placeholder resolving into the final answer), not only
+  // when a whole new message is appended. Skipped entirely if the user has
+  // scrolled up to reread earlier messages.
+  const lastMessage = messages[messages.length - 1];
+  useEffect(() => {
+    if (!isPinnedToBottomRef.current) return;
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [lastMessage?.text, lastMessage?.role, status]);
 
   useEffect(() => {
     if (isEmpty) {
@@ -77,6 +102,10 @@ function ChatMain({ t, lang, onLangChange, messages, setMessages, activeSessionI
     // whatever session happens to be showing by then.
     const sessionAtSubmit = activeSessionIdRef.current;
 
+    // Asking a question is a deliberate call-to-action - resume following
+    // the bottom even if the user had scrolled up, so the loading state and
+    // incoming answer are immediately visible.
+    isPinnedToBottomRef.current = true;
     setMessages((prev) => [...prev, { role: 'user', text: question }]);
     setQuery('');
     setError('');
@@ -91,7 +120,7 @@ function ChatMain({ t, lang, onLangChange, messages, setMessages, activeSessionI
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ query: question, lang }),
+        body: JSON.stringify({ query: question }),
         signal: controller.signal,
       });
 
@@ -135,7 +164,6 @@ function ChatMain({ t, lang, onLangChange, messages, setMessages, activeSessionI
       <button className="hamburger-btn" onClick={onOpenSidebar} aria-label={t.openMenu}>
         <Menu size={20} />
       </button>
-      <LanguageSwitch lang={lang} onChange={onLangChange} />
 
       {isEmpty && (
         <>
@@ -145,7 +173,7 @@ function ChatMain({ t, lang, onLangChange, messages, setMessages, activeSessionI
       )}
 
       {!isEmpty && (
-        <div className="chat-thread" ref={threadRef}>
+        <div className="chat-thread" ref={threadRef} onScroll={handleThreadScroll}>
           {messages.map((message, index) => (
             <div key={index} className={`message message-${message.role}`}>
               <div className="message-text">{message.text}</div>
@@ -168,6 +196,7 @@ function ChatMain({ t, lang, onLangChange, messages, setMessages, activeSessionI
               <div className="message-text">{t.thinking}</div>
             </div>
           )}
+          <div ref={bottomRef} />
         </div>
       )}
 
@@ -181,7 +210,7 @@ function ChatMain({ t, lang, onLangChange, messages, setMessages, activeSessionI
           disabled={isLoading}
         />
         <span className="rag-badge">RAG</span>
-        <button className="send-btn" type="submit" aria-label="Senden" disabled={isLoading}>
+        <button className="send-btn" type="submit" aria-label={t.send} disabled={isLoading}>
           {isLoading ? (
             <span className="send-spinner" aria-hidden="true" />
           ) : (

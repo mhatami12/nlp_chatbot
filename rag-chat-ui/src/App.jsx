@@ -14,11 +14,9 @@ const toClientMessage = (m) => ({
 });
 
 function App() {
-  const [lang, setLang] = useState('de');
-  const t = strings[lang];
-  const [messagesByLang, setMessagesByLang] = useState({ de: [], en: [] });
-  const messages = messagesByLang[lang];
-  const loadedLangsRef = useRef({});
+  const t = strings;
+  const [messages, setMessages] = useState([]);
+  const historyLoadedRef = useRef(false);
   const sessionsLoadedRef = useRef(false);
   const [sessions, setSessions] = useState([]);
   const [activeSessionId, setActiveSessionId] = useState(null);
@@ -34,13 +32,6 @@ function App() {
   // click or a mashed button - which would otherwise each mint their own
   // session and race to become the active one.
   const newSessionInFlightRef = useRef(false);
-
-  const setMessages = (updater) => {
-    setMessagesByLang((prev) => ({
-      ...prev,
-      [lang]: typeof updater === 'function' ? updater(prev[lang]) : updater,
-    }));
-  };
 
   const refreshSessions = () => {
     fetch('/api/sessions', { credentials: 'include' })
@@ -65,7 +56,7 @@ function App() {
     } finally {
       newSessionInFlightRef.current = false;
     }
-    setMessagesByLang({ de: [], en: [] });
+    setMessages([]);
     refreshSessions();
   };
 
@@ -90,7 +81,7 @@ function App() {
     // on a clean, ready-to-use chat instead of a dead "no session" state.
     selectSessionAbortRef.current?.abort();
     activeSessionIdRef.current = null;
-    setMessagesByLang({ de: [], en: [] });
+    setMessages([]);
     setActiveSessionId(null);
 
     if (newSessionInFlightRef.current) return;
@@ -126,41 +117,31 @@ function App() {
     setActiveSessionId(sessionId);
 
     try {
-      const res = await fetch(`/api/sessions/${sessionId}/messages?lang=${lang}`, {
+      const res = await fetch(`/api/sessions/${sessionId}/messages`, {
         credentials: 'include',
         signal: controller.signal,
       });
       if (!res.ok) return;
       const data = await res.json();
       if (activeSessionIdRef.current !== sessionId) return; // superseded by a newer switch
-      setMessagesByLang((prev) => ({
-        ...prev,
-        [lang]: data.messages.map(toClientMessage),
-      }));
+      setMessages(data.messages.map(toClientMessage));
     } catch (err) {
       if (err.name === 'AbortError') return;
       // Ignore; sidebar selection simply won't change.
     }
   };
 
-  // Restore each language's thread from the server once per page load - on
-  // mount for whichever language is active, and again the first time the
-  // user switches to the other one. Only fetching once per language (instead
-  // of on every switch) means "New Chat" clearing the visible thread doesn't
-  // get silently undone by toggling languages back and forth.
+  // Restore the thread from the server once per page load.
   useEffect(() => {
-    if (loadedLangsRef.current[lang]) return;
-    loadedLangsRef.current[lang] = true;
+    if (historyLoadedRef.current) return;
+    historyLoadedRef.current = true;
 
     const controller = new AbortController();
 
-    fetch(`/api/history?lang=${lang}`, { credentials: 'include', signal: controller.signal })
+    fetch('/api/history', { credentials: 'include', signal: controller.signal })
       .then((res) => (res.ok ? res.json() : { session_id: null, messages: [] }))
       .then((data) => {
-        setMessagesByLang((prev) => ({
-          ...prev,
-          [lang]: data.messages.map(toClientMessage),
-        }));
+        setMessages(data.messages.map(toClientMessage));
         if (data.session_id) {
           activeSessionIdRef.current = data.session_id;
           setActiveSessionId(data.session_id);
@@ -181,7 +162,7 @@ function App() {
     return () => {
       controller.abort();
     };
-  }, [lang]);
+  }, []);
 
   // Lets the mobile drawer be dismissed with Escape in addition to the
   // backdrop tap and the in-drawer close button.
@@ -211,8 +192,6 @@ function App() {
       )}
       <ChatMain
         t={t}
-        lang={lang}
-        onLangChange={setLang}
         messages={messages}
         setMessages={setMessages}
         activeSessionId={activeSessionId}

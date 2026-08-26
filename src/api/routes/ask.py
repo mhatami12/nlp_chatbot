@@ -66,13 +66,13 @@ def _select_primary_source(result, question: str) -> PrimarySource | None:
 
 
 def _persist_exchange(
-    ids: DeviceSession, lang: str, question: str, answer: str, source: PrimarySource | None
+    ids: DeviceSession, question: str, answer: str, source: PrimarySource | None
 ) -> None:
     ensure_session(ids.session_id, ids.device_id, question)
-    insert_message(ids.session_id, lang, "user", question)
+    insert_message(ids.session_id, "en", "user", question)
     insert_message(
         ids.session_id,
-        lang,
+        "en",
         "assistant",
         answer,
         source_label=source.title if source else None,
@@ -131,5 +131,5 @@ def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session
             categories_used=result.categories_used,
         )
 
-    _persist_exchange(ids, request.lang, request.query, ask_response.answer, ask_response.source)
+    _persist_exchange(ids, request.query, ask_response.answer, ask_response.source)
     return ask_response
