@@ -23,8 +23,8 @@ router = APIRouter(tags=["sessions"])
 
 
 @router.get("/history", response_model=HistoryResponse)
-def get_history(lang: str, ids: DeviceSession = Depends(get_device_and_session)) -> HistoryResponse:
-    messages = get_messages(ids.session_id, lang)
+def get_history(ids: DeviceSession = Depends(get_device_and_session)) -> HistoryResponse:
+    messages = get_messages(ids.session_id, "en")
     return HistoryResponse(session_id=ids.session_id, messages=messages)
 
 
@@ -54,13 +54,12 @@ def new_session(
 @router.get("/sessions/{session_id}/messages", response_model=HistoryResponse)
 def get_session_messages(
     session_id: str,
-    lang: str,
     device_id: str = Depends(get_device_id),
 ) -> HistoryResponse:
     owner = get_session_owner(session_id)
     if owner is None or owner != device_id:
         raise HTTPException(status_code=404, detail="Session not found")
-    return HistoryResponse(session_id=session_id, messages=get_messages(session_id, lang))
+    return HistoryResponse(session_id=session_id, messages=get_messages(session_id, "en"))
 
 
 @router.delete("/sessions/{session_id}", response_model=DeleteSessionResponse)
