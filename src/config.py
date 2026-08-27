@@ -19,9 +19,11 @@ class Settings(BaseSettings):
     chunk_size: int = 300
     chunk_overlap: int = 50
     default_k: int = 4
-    model_name: str = "google/flan-t5-large"
+    hf_model_repo: str = "Qwen/Qwen2.5-3B-Instruct"
     device: str = "auto"
-    max_new_tokens: int = 256
+    max_new_tokens: int = 512
+    repetition_penalty: float = 1.15
+    generation_timeout_s: float = 90.0
     log_dir: Path = BASE_DIR / "logs"
     log_level: str = "INFO"
     log_backup_days: int = 14

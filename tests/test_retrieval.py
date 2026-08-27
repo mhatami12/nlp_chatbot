@@ -4,13 +4,14 @@ from src.retrieval.retrieval import _make_answer_more_robust
 
 
 def test_build_prompt_requires_missing_information_when_context_is_incomplete():
-    prompt = build_prompt(
+    chat_prompt = build_prompt(
         "How much is the admission fee?",
         [SourceHit(text="An evaluation fee applies.", source="https://example.com", distance=0.1)],
     )
 
-    assert "do not guess" in prompt
-    assert "do not specify the amount" in prompt
+    assert "do not guess" in chat_prompt.system
+    assert "do not specify the amount" in chat_prompt.system
+    assert chat_prompt.user == "How much is the admission fee?"
 
 
 def test_amount_questions_fall_back_to_explicit_missing_amount_answer():

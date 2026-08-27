@@ -223,13 +223,13 @@ def answer_question(
         raise EmptyCollectionError("Collection is empty and automatic ingestion did not populate it.")
 
     hits, categories_used = retrieve(collection, question, k, use_category_filter)
-    prompt = build_prompt(question, hits)
-    answer = generate_answer(prompt)
+    chat_prompt = build_prompt(question, hits)
+    answer = generate_answer(chat_prompt.system, chat_prompt.user)
     answer = _make_answer_more_robust(question, hits, answer)
     logger.info("Answer pipeline complete")
     return AnswerResult(
         answer=answer,
-        prompt=prompt,
+        prompt=chat_prompt.as_text(),
         sources=hits,
         categories_used=categories_used,
     )
