@@ -110,6 +110,124 @@ def test_run_ingestion_end_to_end_with_real_chroma(tmp_path, monkeypatch):
     assert hits["metadatas"][0][0]["source"] == "faq.txt"
 
 
+def test_ingest_documents_adds_combined_fee_facts_chunk_when_both_pages_present(tmp_path):
+    from src.vectordb.chroma_client import get_embedding_function
+
+    import chromadb
+
+    client = chromadb.PersistentClient(path=str(tmp_path / "chroma_db"))
+    collection = client.get_or_create_collection(
+        name="test",
+        metadata={"hnsw:space": "cosine"},
+        embedding_function=get_embedding_function(),
+    )
+
+    documents = [
+        {
+            "id": "faq-page",
+            "source": "https://example.com/faq",
+            "url": "https://example.com/faq",
+            "category": "contact",
+            "text": (
+                "Is there an application fee?\n"
+                "No, Trier University does not ask for an application fee.\n"
+                "Only for the evaluation of international school and/or University degrees "
+                "Trier University asks for a\nevaluation fee\n."
+            ),
+        },
+        {
+            "id": "evaluation-fee-page",
+            "source": "https://example.com/evaluation-fee",
+            "url": "https://example.com/evaluation-fee",
+            "category": "tuition",
+            "text": (
+                "The University of Trier charges an evaluation fee of 70 Euro if the "
+                "admissions office has to evaluate international certificates and diplomas.\n\n"
+                "The evaluation fee is charged only once, even if you apply for more than "
+                "one programme."
+            ),
+        },
+    ]
+
+    chunk_count = ingestion.ingest_documents(collection, documents)
+    assert chunk_count > 0
+
+    all_chunks = collection.get(include=["documents", "metadatas"])
+    synthesized = [
+        (doc, meta)
+        for doc, meta in zip(all_chunks["documents"], all_chunks["metadatas"])
+        if meta.get("synthesized")
+    ]
+    # Exactly one synthesized chunk: the combined fee-facts chunk, not two separate ones.
+    assert len(synthesized) == 1
+    combined_text, combined_meta = synthesized[0]
+    assert "70 Euro" in combined_text
+    assert "does not charge a general application fee" in combined_text
+    assert combined_meta["url"] == "https://example.com/evaluation-fee"
+
+    non_synthesized = [meta for meta in all_chunks["metadatas"] if not meta.get("synthesized")]
+    assert len(non_synthesized) >= 1
+
+
+def test_ingest_documents_does_not_synthesize_fee_facts_when_only_one_page_present(tmp_path):
+    from src.vectordb.chroma_client import get_embedding_function
+
+    import chromadb
+
+    client = chromadb.PersistentClient(path=str(tmp_path / "chroma_db"))
+    collection = client.get_or_create_collection(
+        name="test",
+        metadata={"hnsw:space": "cosine"},
+        embedding_function=get_embedding_function(),
+    )
+
+    documents = [
+        {
+            "id": "evaluation-fee-page",
+            "source": "https://example.com/evaluation-fee",
+            "url": "https://example.com/evaluation-fee",
+            "category": "tuition",
+            "text": (
+                "The University of Trier charges an evaluation fee of 70 Euro if the "
+                "admissions office has to evaluate international certificates and diplomas."
+            ),
+        }
+    ]
+
+    ingestion.ingest_documents(collection, documents)
+
+    all_chunks = collection.get(include=["metadatas"])
+    assert all(not meta.get("synthesized") for meta in all_chunks["metadatas"])
+
+
+def test_ingest_documents_does_not_synthesize_fact_chunk_for_unrelated_page(tmp_path):
+    from src.vectordb.chroma_client import get_embedding_function
+
+    import chromadb
+
+    client = chromadb.PersistentClient(path=str(tmp_path / "chroma_db"))
+    collection = client.get_or_create_collection(
+        name="test",
+        metadata={"hnsw:space": "cosine"},
+        embedding_function=get_embedding_function(),
+    )
+
+    documents = [
+        {
+            "id": "unrelated-page",
+            "source": "https://example.com/programs",
+            "url": "https://example.com/programs",
+            "category": "programs",
+            "text": "This page describes the NLP master's program curriculum and modules.",
+        }
+    ]
+
+    ingestion.ingest_documents(collection, documents)
+
+    all_chunks = collection.get(include=["metadatas"])
+    assert all(not meta.get("synthesized") for meta in all_chunks["metadatas"])
+
+
 def test_needs_ingestion_true_when_collection_empty():
     assert ingestion.needs_ingestion(FakeCollection(n=0)) is True
 

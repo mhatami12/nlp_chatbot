@@ -14,6 +14,17 @@ logger = logging.getLogger(__name__)
 
 _SKIPPED_LINK_SCHEMES = ("mailto:", "tel:", "javascript:")
 
+# Anchor text that carries no meaning on its own once the href is stripped out during
+# plain-text extraction (e.g. "Weitere Infos finden Sie hier." -> "...hier." with the
+# destination gone). Left unresolved, generation models have been observed to invent a
+# fake placeholder URL to fill the gap. Match by the ENTIRE stripped anchor text so
+# descriptive link text like "Admissions Office" or "PORTA" is left untouched.
+_GENERIC_LINK_TEXT_PATTERN = re.compile(
+    r"^(here|click here|hier|mehr|mehr erfahren|more|more info(rmation)?|"
+    r"weitere info(s|rmationen)?|details?|link)$",
+    re.IGNORECASE,
+)
+
 # Category mapping: URL patterns to categories
 CATEGORY_PATTERNS = {
     "admission": r"(application|admission|enroll|apply)",
@@ -99,10 +110,22 @@ def _slugify(url: str) -> str:
     return slug or url
 
 
-def _extract_text_from_html(content: bytes) -> str:
+def _extract_text_from_html(content: bytes, base_url: str) -> str:
     soup = BeautifulSoup(content, "html.parser")
     for tag in soup(["script", "style", "nav", "footer", "header"]):
         tag.decompose()
+
+    for anchor in soup.find_all("a", href=True):
+        link_text = anchor.get_text(strip=True)
+        if not _GENERIC_LINK_TEXT_PATTERN.match(link_text):
+            continue
+        href = anchor["href"].strip()
+        if not href or href.startswith("#") or href.startswith(_SKIPPED_LINK_SCHEMES):
+            continue
+        absolute_url = urljoin(base_url, href)
+        anchor.clear()
+        anchor.append(f"{link_text} ({absolute_url})")
+
     lines = (line.strip() for line in soup.get_text(separator="\n").splitlines())
     return "\n".join(line for line in lines if line)
 
@@ -137,7 +160,7 @@ def _parse_response(
         if is_pdf:
             text = _extract_text_from_pdf(response.content)
         else:
-            text = _extract_text_from_html(response.content)
+            text = _extract_text_from_html(response.content, url)
     except Exception as exc:
         logger.warning("Failed to parse %s: %s", url, exc)
         return None
@@ -337,11 +360,18 @@ def crawl_web_documents(seed_urls: list[str | SourceConfig], config: CrawlConfig
             for link in links:
                 link = _normalize_url(link)
                 if link not in visited and _is_allowed_domain(link, config.allowed_domains):
+                    # Only the explicitly configured seeds (data_sources.yaml) carry a
+                    # trustworthy category. Pages discovered by following links inherit
+                    # nothing: letting a hint cascade through the crawl is how an
+                    # unrelated department's page (near-zero category signal of its own)
+                    # ended up mislabeled "admission" and passed the retrieval filter -
+                    # see fachbereich-v/zfje. Their category must come from their own
+                    # URL/content, defaulting to "general" absent any real signal.
                     next_frontier.setdefault(
                         link,
                         CrawlTarget(
                             url=link,
-                            category_hint=(doc or {}).get("category") if doc else target.category_hint,
+                            category_hint=None,
                             seed_url=target.seed_url or target.url,
                         ),
                     )

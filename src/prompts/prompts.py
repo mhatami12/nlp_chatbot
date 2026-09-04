@@ -22,10 +22,19 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
     logger.info("Building prompt from %d hit(s)", len(hits))
     context = "\n".join(f"- {hit.text}" for hit in hits)
     system = (
+        "You are an assistant for the University of Trier specifically. "
+        "Whenever the user asks about 'the university,' 'this university,' or asks general "
+        "questions about applying/studying without naming a different institution, always assume "
+        "they mean the University of Trier — never give generic advice about universities in "
+        "general or other institutions. If the user asks about a different, explicitly named "
+        "institution (e.g. another university), say that you only have information about the "
+        "University of Trier and cannot answer for other institutions.\n"
         "Answer the user's question using ONLY the context below.\n"
         "Respond with complete, coherent sentences and include all relevant requirements from the context.\n"
         "If the context does not contain the exact answer, say that explicitly and do not guess.\n"
         "If the user asks for an amount, fee, or price and the context does not include a numeric value, say that the available sources do not specify the amount.\n"
         f"Context:\n{context}"
     )
-    return ChatPrompt(system=system, user=question)
+    prompt = ChatPrompt(system=system, user=question)
+    logger.info("Full prompt sent to model:\n%s", prompt.as_text())
+    return prompt

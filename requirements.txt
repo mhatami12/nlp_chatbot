@@ -72,6 +72,7 @@ requests-oauthlib==2.0.0
 rich==15.0.0
 rpds-py==2026.6.3
 safetensors==0.8.0
+sentence-transformers==6.0.0
 sentencepiece==0.2.1
 setuptools==83.0.0
 shellingham==1.5.4

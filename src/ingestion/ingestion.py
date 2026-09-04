@@ -4,8 +4,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from src.chunking.chunking import chunk_text
+from src.chunking.chunking import (
+    chunk_text,
+    extract_audience_specific_notes,
+    extract_english_proficiency_facts,
+    extract_fee_facts,
+    extract_module_list_facts,
+    find_evaluation_fee_source,
+)
 from src.config import settings
+
+# Extractors that scan a single document's raw text for a specific fact pattern and
+# synthesize one dense, self-contained chunk. Each fails closed (returns None) when
+# its expected pattern isn't found, so most documents are unaffected.
+# extract_fee_facts is handled separately (see ingest_documents) since it scans
+# across all documents rather than one page at a time.
+PER_DOCUMENT_FACT_EXTRACTORS = [extract_english_proficiency_facts, extract_module_list_facts]
 
 if TYPE_CHECKING:
     import chromadb
@@ -13,7 +27,7 @@ from src.ingestion.web_loader import CrawlConfig, crawl_web_documents, load_sour
 
 logger = logging.getLogger(__name__)
 
-CHUNK_STRATEGY_VERSION = "paragraph_v3"
+CHUNK_STRATEGY_VERSION = "paragraph_v8"
 
 
 @dataclass
@@ -108,9 +122,36 @@ def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -
     Also stores category metadata for improved retrieval filtering.
     """
     ids, texts, metadatas = [], [], []
+
+    combined_fee_facts = extract_fee_facts(documents)
+    if combined_fee_facts:
+        source_doc = find_evaluation_fee_source(documents) or {}
+        logger.info("Synthesized combined fee-facts chunk from %d document(s)", len(documents))
+        ids.append("fee_facts_combined_chunk0")
+        texts.append(combined_fee_facts)
+        metadatas.append({
+            "source": source_doc.get("source", "synthesized:fee-facts"),
+            "category": "tuition",
+            "url": source_doc.get("url", ""),
+            "chunk_strategy": CHUNK_STRATEGY_VERSION,
+            "synthesized": True,
+        })
+
     for doc in documents:
-        doc_chunks = chunk_text(doc["text"])
-        logger.info("Chunked %s into %d chunk(s) [category: %s]", 
+        cleaned_text, audience_notes = extract_audience_specific_notes(doc["text"])
+        doc_chunks = chunk_text(cleaned_text)
+        synthesized_facts = [
+            fact for fact in (extractor(doc["text"]) for extractor in PER_DOCUMENT_FACT_EXTRACTORS) if fact
+        ]
+        if synthesized_facts:
+            logger.info("Synthesized %d fact chunk(s) for %s", len(synthesized_facts), doc["source"])
+        if audience_notes:
+            logger.info(
+                "Extracted %d audience-specific note(s) for %s: %s",
+                len(audience_notes), doc["source"], [n["audience"] for n in audience_notes],
+            )
+        doc_chunks = doc_chunks + synthesized_facts
+        logger.info("Chunked %s into %d chunk(s) [category: %s]",
                     doc["source"], len(doc_chunks), doc.get("category", "general"))
         for i, chunk in enumerate(doc_chunks):
             ids.append(f"{doc['id']}_chunk{i}")
@@ -120,6 +161,18 @@ def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -
                 "category": doc.get("category", "general"),
                 "url": doc.get("url", doc["source"]),
                 "chunk_strategy": CHUNK_STRATEGY_VERSION,
+                "synthesized": chunk in synthesized_facts,
+            })
+        for i, note in enumerate(audience_notes):
+            ids.append(f"{doc['id']}_audience_{note['audience']}_{i}")
+            texts.append(note["text"])
+            metadatas.append({
+                "source": doc["source"],
+                "category": doc.get("category", "general"),
+                "url": doc.get("url", doc["source"]),
+                "chunk_strategy": CHUNK_STRATEGY_VERSION,
+                "synthesized": False,
+                "audience": note["audience"],
             })
 
     if not ids:
