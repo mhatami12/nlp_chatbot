@@ -151,46 +151,27 @@ _WAHLPFLICHTMODULE_HEADER_PATTERN = re.compile(r"1\.2\s*Wahlpflichtmodule\s*\((\
 _WAHLMODULE_HEADER_PATTERN = re.compile(r"1\.3\s*Wahlmodule\s*\((\d+)\s*LP\)", re.IGNORECASE)
 
 
-def _parse_module_table_rows(lines: list[str]) -> list[dict]:
-    """Parses already-split, stripped, non-empty text lines into module table rows,
-    following the FPO PDF's one-field-per-line extraction layout: Nr, Modulname (1+
-    lines), Sem, LP, SWS, then Voraussetzungen/Modulpruefung text (1+ lines, ignored
-    here) before the next row's Nr.
+_ROW_ENTRY_PATTERN = re.compile(r"Row: Nr\.=(\d+), Modulname=(.+?), Sem\.1=[^,]*, LP=(\d+)", re.IGNORECASE)
+
+
+def _parse_module_table_rows(text: str) -> list[dict]:
+    """Parses "Row: Nr.=N, Modulname=..., Sem.1=..., LP=X, ..." lines - the format
+    produced by web_loader._extract_text_from_pdf's pdfplumber table extraction -
+    into module table rows.
 
     A row is only accepted where its number is exactly one greater than the last
-    accepted row (starting at 1) AND a name plus two further digit-only fields (Sem,
-    LP) immediately follow it. This tight structural check is what lets stray digits
-    that aren't really a row start - a page number, a differently-shaped row from the
-    next table - get silently skipped instead of corrupting the row list, without
-    needing a hardcoded end boundary for the table.
+    accepted row (starting at 1). This lets a stray Row: entry from an adjacent
+    subsection - if the table_text slice below overshoots its boundary - get
+    silently skipped instead of corrupting the row list.
     """
     rows: list[dict] = []
     expected_nr = 1
-    i, n = 0, len(lines)
-    while i < n:
-        line = lines[i]
-        if not (line.isdigit() and int(line) == expected_nr):
-            i += 1
+    for match in _ROW_ENTRY_PATTERN.finditer(text):
+        nr, name, lp = int(match.group(1)), match.group(2).strip(), int(match.group(3))
+        if nr != expected_nr:
             continue
-
-        j = i + 1
-        name_parts: list[str] = []
-        while j < n and not lines[j].isdigit():
-            name_parts.append(lines[j])
-            j += 1
-
-        if not name_parts or j + 1 >= n or not lines[j + 1].isdigit():
-            # Doesn't look like a real row start (e.g. a stray page number, or a row
-            # from a table with a different column layout) - keep scanning past it
-            # rather than aborting the whole parse.
-            i += 1
-            continue
-
-        sem, lp = lines[j], int(lines[j + 1])
-        sws = lines[j + 2] if j + 2 < n else ""
-        rows.append({"nr": expected_nr, "name": " ".join(name_parts).strip(), "sem": sem, "lp": lp, "sws": sws})
+        rows.append({"nr": nr, "name": name, "lp": lp})
         expected_nr += 1
-        i = j + 3
 
     return rows
 
@@ -226,8 +207,7 @@ def extract_module_list_facts(text: str) -> str | None:
     end_index = end_match.start() if end_match else header_match.end() + 4000
     table_text = text[header_match.end():end_index]
 
-    lines = [ln.strip() for ln in table_text.split("\n") if ln.strip()]
-    rows = _parse_module_table_rows(lines)
+    rows = _parse_module_table_rows(table_text)
     if not rows or sum(row["lp"] for row in rows) != declared_total:
         return None
 

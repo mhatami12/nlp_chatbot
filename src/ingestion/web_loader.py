@@ -130,11 +130,83 @@ def _extract_text_from_html(content: bytes, base_url: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
-def _extract_text_from_pdf(content: bytes) -> str:
-    import fitz  # PyMuPDF
+def _table_row_to_text(header: list[str], row: list[str]) -> str | None:
+    """Formats one extracted table row as "Row: ColumnA=X, ColumnB=Y", skipping
+    empty cells so ragged/merged-cell rows don't produce dangling "Col=" pairs.
+    Collapses each cell's internal line wraps to spaces so one table row stays one
+    printed line, instead of a wrapped multi-line cell (e.g. a long module name)
+    splitting the row across several lines."""
+    if not any(cell for cell in row):
+        return None
+    pairs = ", ".join(
+        f"{col}={' '.join(val.split())}" for col, val in zip(header, row) if col and val
+    )
+    return f"Row: {pairs}" if pairs else None
 
-    with fitz.open(stream=content, filetype="pdf") as doc:
-        return "\n".join(page.get_text() for page in doc).strip()
+
+_MIN_TABLE_COLUMNS = 2
+
+
+def _extract_text_from_pdf(content: bytes) -> str:
+    """Extracts PDF text page by page, keeping table cells in clean row-by-row form
+    instead of the flattened, column-order-scrambled fragments plain text extraction
+    produces for multi-column tables (e.g. the FPO module table's Nr/Modulname/Sem/
+    LP/SWS columns interleaving unpredictably once flattened to one value per line).
+
+    Uses find_tables() rather than extract_tables() directly because it also exposes
+    each table's bounding box, which is used to exclude table characters from the
+    narrative-text pass below - otherwise the same cell text would appear twice, once
+    scrambled (from plain extraction) and once clean (from the table rows).
+
+    Detected tables are gated on having >=2 columns before being trusted. Confirmed by
+    inspection (see investigation) that these source PDFs have no real ruling lines -
+    what find_tables()'s default "lines" strategy latches onto is a per-line
+    background-fill rectangle present on every line of the document, prose and real
+    tables alike, which makes it hallucinate a single-column "table" out of every
+    wrapped sentence. Every genuine table in both PDFs checked has >=2 columns; every
+    false positive has exactly 1 - so this fails closed onto plain narrative text
+    (which was already correct for that content) rather than emitting a scrambled or
+    fabricated row.
+    """
+    import pdfplumber
+    from io import BytesIO
+
+    page_texts: list[str] = []
+    with pdfplumber.open(BytesIO(content)) as pdf:
+        for page in pdf.pages:
+            all_tables = page.find_tables()
+            tables = [t for t in all_tables if max((len(r) for r in t.extract()), default=0) >= _MIN_TABLE_COLUMNS]
+            table_bboxes = [t.bbox for t in tables]
+
+            def _outside_tables(obj: dict, bboxes: list = table_bboxes) -> bool:
+                return not any(
+                    bbox[0] <= obj["x0"] and obj["x1"] <= bbox[2]
+                    and bbox[1] <= obj["top"] and obj["bottom"] <= bbox[3]
+                    for bbox in bboxes
+                )
+
+            narrative_text = (page.filter(_outside_tables).extract_text() or "").strip()
+
+            table_blocks: list[str] = []
+            for table in tables:
+                rows = table.extract()
+                if not rows:
+                    continue
+                header = [(cell or "").strip() for cell in rows[0]]
+                for raw_row in rows[1:]:
+                    row_text = _table_row_to_text(header, [(cell or "").strip() for cell in raw_row])
+                    if row_text:
+                        table_blocks.append(row_text)
+
+            # Joined with blank lines (not single "\n") so chunk_text()'s paragraph
+            # splitter treats the narrative block and each table row as separate
+            # paragraphs, instead of gluing them into one blob that gets fragmented
+            # on arbitrary sentence/size boundaries and buries the row data.
+            page_parts = [part for part in (narrative_text, "\n\n".join(table_blocks)) if part]
+            if page_parts:
+                page_texts.append("\n\n".join(page_parts))
+
+    return "\n\n".join(page_texts).strip()
 
 
 def _fetch_url(url: str) -> requests.Response | None:

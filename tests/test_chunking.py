@@ -42,10 +42,10 @@ TOEFL (Code 9208): at least 215 points (computer based) or 550 points (paper bas
 
 UNRELATED_PAGE_TEXT = "This page is about the NLP master's program curriculum and modules."
 
-# Mirrors the real FPO PDF's raw extraction: one value per line, a footnote block
-# and repeated column headers landing between the "1.1 Pflichtmodule (75 LP)"
-# heading and the first row, a stray page-number digit ("6") right before the next
-# section heading, and Voraussetzungen/Modulpruefung text that is never fully clean.
+# Mirrors the real FPO PDF's raw extraction produced by web_loader's pdfplumber
+# table extraction: "Row: Nr.=N, Modulname=..., Sem.1=..., LP=X, ..." lines, with a
+# footnote block landing between the "1.1 Pflichtmodule (75 LP)" heading and the
+# first row.
 FPO_MODULE_TABLE_TEXT = """
 Anhang
 Masterstudiengang "Natural Language Processing" (1-Fach)
@@ -60,69 +60,22 @@ _______________
 2 Voraussetzungen: Meint fuer das Ablegen der Pruefung vorausgesetzte Module.
 3 Modulpruefung: Meint Art und Dauer der Modulpruefung(en).
 
-Nr.
-Modulname
-Sem.1
-LP
-SWS
-Voraussetzungen2
-Modulpruefung3
-1
-Machine Learning for
-Natural Language
-Understanding
-1
-10
-5
-Keine
-Klausur (90 Min.) oder
-Muendliche Pruefung (20
-Min.) (50%) und
-Posterpraesentation
-(50%)
-2
-Natural Language
-Processing
-2
-10
-5
-Keine
-Klausur (90 Min.) oder
-Muendliche Pruefung (20
-Min.) (50%) und
-Posterpraesentation
-(50%)
-3
-Advanced Topics in
-Computational Text and
-Media Science
-2
-10
-4
-Keine
-Hausarbeit
-4
-Research Case Studies
-3
-15
-4
-Keine
-Portfolio
-5
-Master's Thesis
-4
-30
--
-Keine
-Muendliche Pruefung (30
-Min.) (20%) und
-Masterarbeit (80%)
+Row: Nr.=1, Modulname=Machine Learning for Natural Language Understanding, Sem.1=1, LP=10, SWS=5, Voraussetzungen2=Keine, Modulpruefung3=Klausur (90 Min.) oder Muendliche Pruefung (20 Min.) (50%) und Posterpraesentation (50%)
 
+Row: Nr.=2, Modulname=Natural Language Processing, Sem.1=2, LP=10, SWS=5, Voraussetzungen2=Keine, Modulpruefung3=Klausur (90 Min.) oder Muendliche Pruefung (20 Min.) (50%) und Posterpraesentation (50%)
 
-6
+Row: Nr.=3, Modulname=Advanced Topics in Computational Text and Media Science, Sem.1=2, LP=10, SWS=4, Voraussetzungen2=Keine, Modulpruefung3=Hausarbeit
+
+Row: Nr.=4, Modulname=Research Case Studies, Sem.1=3, LP=15, SWS=4, Voraussetzungen2=Keine, Modulpruefung3=Portfolio
+
+Row: Nr.=5, Modulname=Master's Thesis, Sem.1=4, LP=30, SWS=-, Voraussetzungen2=Keine, Modulpruefung3=Muendliche Pruefung (30 Min.) (20%) und Masterarbeit (80%)
 
 1.2 Wahlpflichtmodule (25 LP)
 Aus den Modulen 6-11 (Preparation Course) sind Module im Umfang von insgesamt 20 LP zu waehlen.
+
+Row: Nr.=Preparation Course.
+
+Row: Nr.=6, Modulname=Elements of Mathematics, Sem.1=1, LP=10, SWS=gemaess FPO Data Science (M.Sc., 1F)
 
 1.3 Wahlmodule (20 LP)
 Es sind Module im Umfange von insgesamt 20 LP zu waehlen.
@@ -290,18 +243,40 @@ def test_extract_module_list_facts_includes_elective_category_totals():
     assert "120 LP overall" in result
 
 
-def test_extract_module_list_facts_ignores_stray_page_number_digit():
-    # The fixture's lone "6" page-number line between the Pflichtmodule table and the
-    # "1.2 Wahlpflichtmodule" heading must not be mistaken for a 6th module row.
+def test_extract_module_list_facts_ignores_elective_rows_outside_pflichtmodule_section():
+    # The fixture's Wahlpflichtmodule rows ("Preparation Course.", "Elements of
+    # Mathematics") sit after the "1.2 Wahlpflichtmodule" heading and must not be
+    # mistaken for additional mandatory (Pflichtmodule) rows.
     result = extract_module_list_facts(FPO_MODULE_TABLE_TEXT)
     assert result is not None
     assert "Module 6" not in result
+    assert "Elements of Mathematics" not in result
+
+
+def test_extract_module_list_facts_skips_out_of_sequence_row():
+    # An out-of-order Row (Nr.=9 injected before Module 4's Nr.=4) must be skipped
+    # rather than accepted or treated as breaking the parse - the remaining modules
+    # are still found in order and the credit total still checks out.
+    injected = FPO_MODULE_TABLE_TEXT.replace(
+        "Row: Nr.=4, Modulname=Research Case Studies",
+        "Row: Nr.=9, Modulname=Bogus Injected Row, Sem.1=1, LP=1, SWS=1\n\n"
+        "Row: Nr.=4, Modulname=Research Case Studies",
+    )
+    result = extract_module_list_facts(injected)
+    assert result is not None
+    assert "Bogus Injected Row" not in result
+    assert "Module 4: Research Case Studies (15 LP)" in result
+    assert "5 mandatory" in result
+    assert "75 LP" in result
 
 
 def test_extract_module_list_facts_returns_none_when_credit_sum_does_not_match_declared_total():
     # Corrupting one row's LP value breaks the 75 LP cross-check - the parse must be
     # treated as unreliable and fail closed rather than presenting a wrong total.
-    corrupted = FPO_MODULE_TABLE_TEXT.replace("\n15\n4\nKeine\nPortfolio", "\n99\n4\nKeine\nPortfolio")
+    corrupted = FPO_MODULE_TABLE_TEXT.replace(
+        "Sem.1=3, LP=15, SWS=4, Voraussetzungen2=Keine, Modulpruefung3=Portfolio",
+        "Sem.1=3, LP=99, SWS=4, Voraussetzungen2=Keine, Modulpruefung3=Portfolio",
+    )
     assert extract_module_list_facts(corrupted) is None
 
 

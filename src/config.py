@@ -32,6 +32,15 @@ class Settings(BaseSettings):
     chunk_size: int = 300
     chunk_overlap: int = 50
     default_k: int = 4
+    # Cosine distance (0=identical, 2=opposite) above which a retrieved chunk is
+    # discarded as irrelevant. Chosen from live queries against the production
+    # collection (2026-09-04): in-scope questions (fee, deadlines, English
+    # proficiency, mandatory modules, application, admission docs) scored
+    # 0.26-0.40 on their top hit; clearly out-of-scope questions (weather on
+    # Mars, baking a cake, World Cup trivia) scored 0.57-0.60. 0.45 sits in the
+    # gap between the two clusters, closer to the out-of-scope side so genuine
+    # in-scope questions aren't rejected.
+    max_retrieval_distance: float = 0.45
     hf_model_repo: str = "Qwen/Qwen2.5-3B-Instruct"
     device: str = "auto"
     max_new_tokens: int = 512

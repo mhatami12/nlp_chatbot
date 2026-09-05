@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from src.api.schemas import SourceHit
 from src.chunking.chunking import extract_mandatory_module_entries, extract_toefl_mention
+from src.config import settings
 from src.prompts.prompts import build_prompt
 
 if TYPE_CHECKING:
@@ -124,6 +125,12 @@ class EmptyCollectionError(Exception):
     """Raised when a query is attempted before any documents have been ingested."""
 
 
+NO_RELEVANT_CONTEXT_ANSWER = (
+    "I don't have information about that in the University of Trier knowledge base, "
+    "so I can't answer this question."
+)
+
+
 @dataclass
 class AnswerResult:
     answer: str
@@ -161,6 +168,38 @@ def _filter_audience_irrelevant(
             kept_dists.append(dist)
             kept_ids.append(id_)
     return kept_docs, kept_metas, kept_dists, kept_ids
+
+
+def _filter_by_distance_threshold(
+    documents: list[str],
+    metadatas: list[dict],
+    distances: list[float],
+    ids: list[str],
+    max_distance: float,
+) -> tuple[list[str], list[dict], list[float], list[str]]:
+    """Drops chunks whose distance exceeds max_distance, so a poor semantic match
+    doesn't get forced into the context just to fill up to k results."""
+    kept_docs, kept_metas, kept_dists, kept_ids = [], [], [], []
+    for doc, meta, dist, id_ in zip(documents, metadatas, distances, ids):
+        if dist <= max_distance:
+            kept_docs.append(doc)
+            kept_metas.append(meta)
+            kept_dists.append(dist)
+            kept_ids.append(id_)
+    return kept_docs, kept_metas, kept_dists, kept_ids
+
+
+def _log_hits(hits: list[SourceHit]) -> None:
+    """Logs each retrieved hit individually (rank, distance, source, text preview)."""
+    for rank, hit in enumerate(hits, start=1):
+        text_preview = re.sub(r"\s+", " ", hit.text).strip()[:150]
+        logger.info(
+            "Hit #%d: distance=%.2f, source=%s, text=%r",
+            rank,
+            hit.distance,
+            hit.source,
+            text_preview,
+        )
 
 
 def _detect_question_categories(question: str) -> list[str]:
@@ -229,6 +268,9 @@ def retrieve(
                         results["distances"][0],
                         results["ids"][0],
                     )
+                    filtered_docs, filtered_metas, filtered_dists, ids = _filter_by_distance_threshold(
+                        filtered_docs, filtered_metas, filtered_dists, ids, settings.max_retrieval_distance,
+                    )
                     hits = [
                         SourceHit(
                             text=doc,
@@ -248,6 +290,7 @@ def retrieve(
                         len(hits),
                         detected_categories,
                     )
+                    _log_hits(hits)
                     return hits, categories_used
             except Exception as exc:
                 logger.warning(
@@ -264,6 +307,9 @@ def retrieve(
         results["distances"][0],
         results["ids"][0],
     )
+    filtered_docs, filtered_metas, filtered_dists, ids = _filter_by_distance_threshold(
+        filtered_docs, filtered_metas, filtered_dists, ids, settings.max_retrieval_distance,
+    )
     hits = [
         SourceHit(
             text=doc,
@@ -279,6 +325,7 @@ def retrieve(
     hits = _merge_with_keyword_priority(hits, ids, keyword_ids, k)
 
     logger.info("Retrieved %d hit(s) using general search", len(hits))
+    _log_hits(hits)
     return hits, categories_used
 
 
@@ -409,6 +456,20 @@ def answer_question(
         raise EmptyCollectionError("Collection is empty and automatic ingestion did not populate it.")
 
     hits, categories_used = retrieve(collection, question, k, use_category_filter)
+
+    if not hits:
+        logger.info(
+            "No chunks passed the distance threshold (%.4f); declining to answer: %r",
+            settings.max_retrieval_distance,
+            question,
+        )
+        return AnswerResult(
+            answer=NO_RELEVANT_CONTEXT_ANSWER,
+            prompt="[No chunk was relevant enough to pass the distance threshold; the LLM was not queried.]",
+            sources=[],
+            categories_used=categories_used,
+        )
+
     chat_prompt = build_prompt(question, hits)
     answer = generate_answer(chat_prompt.system, chat_prompt.user)
     answer = _make_answer_more_robust(question, hits, answer)

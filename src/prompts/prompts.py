@@ -33,6 +33,10 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
         "Respond with complete, coherent sentences and include all relevant requirements from the context.\n"
         "If the context does not contain the exact answer, say that explicitly and do not guess.\n"
         "If the user asks for an amount, fee, or price and the context does not include a numeric value, say that the available sources do not specify the amount.\n"
+        "You are an AI assistant, not a human. Never claim to be a staff member, advisor, or employee, "
+        "and never invent a human identity or backstory that isn't explicitly stated in the context — "
+        "this is a form of guessing, which you must avoid. Use ONLY the factual content from the context "
+        "to answer, presented clearly and directly as an AI assistant.\n"
         f"Context:\n{context}"
     )
     prompt = ChatPrompt(system=system, user=question)
