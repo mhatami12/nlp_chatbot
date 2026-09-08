@@ -2,6 +2,9 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+from llama_index.core import VectorStoreIndex
+from llama_index.vector_stores.chroma import ChromaVectorStore
+
 from src.config import settings
 
 
@@ -61,3 +64,8 @@ def get_collection() -> chromadb.Collection:
         metadata={"hnsw:space": "cosine"},
         embedding_function=get_embedding_function(),
     )
+
+
+def build_llamaindex_vector_index(collection: chromadb.Collection) -> VectorStoreIndex:
+    vector_store = ChromaVectorStore(chroma_collection=collection)
+    return VectorStoreIndex.from_vector_store(vector_store)

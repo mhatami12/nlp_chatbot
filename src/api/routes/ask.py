@@ -7,7 +7,6 @@ from src.api.deps import DeviceSession, get_device_and_session
 from src.api.schemas import AskRequest, AskResponse, PrimarySource
 from src.config import settings
 from src.ingestion.ingestion import ensure_ingested
-from src.llm.generation import GenerationError
 from src.retrieval.retrieval import EmptyCollectionError, answer_question
 from src.services.db import ensure_session, insert_message
 from src.services.gpa_conversion import try_answer_gpa_conversion
@@ -109,11 +108,9 @@ def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
         try:
-            result = answer_question(collection, request.query, request.k, request.use_category_filter)
+            result = answer_question(collection, request.query, request.k)
         except EmptyCollectionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except GenerationError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         logger.info(
             "Answered /ask request with %d source(s) from categories: %s",

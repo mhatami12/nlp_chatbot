@@ -156,6 +156,22 @@ def test_crawl_web_documents_follows_internal_links_and_respects_depth():
     }
 
 
+def test_detect_category_hint_overrides_stronger_content_signal():
+    """Reproduces the live bug found on the NLP study-plan PDF: a per-semester module
+    table repeats "English"/"Language" once per row, which used to out-score an
+    explicitly declared "programs" category under the old +2-nudge scheme (requirements
+    scored 30 vs. programs' 16). A data_sources.yaml-declared category must win
+    outright, since it's the only signal in this pipeline reflecting deliberate human
+    curation of what a specific document actually is."""
+    content = "Language English Language English Language English Language English " * 5
+
+    assert web_loader._detect_category("https://example.com/study-plan.pdf", content, "programs") == "programs"
+
+
+def test_detect_category_falls_back_to_heuristic_without_a_hint():
+    assert web_loader._detect_category("https://example.com/page", "Tuition fees and payment", None) == "tuition"
+
+
 def test_crawl_web_documents_uses_configured_category_for_the_seed_itself():
     pages = {
         "https://www.uni-trier.de/seed": (

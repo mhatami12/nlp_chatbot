@@ -282,21 +282,31 @@ def _score_category_matches(text: str) -> dict[str, int]:
 
 def _detect_category(url: str, content: str = "", category_hint: str | None = None) -> str:
     """Detects document category from URL and content.
-    
+
+    category_hint is only ever passed for a data_sources.yaml-configured seed URL
+    (see crawl_web_documents) - pages discovered by following links get hint=None,
+    so they always fall through to the heuristic below. A seed's declared category
+    is human-curated and authoritative, so it's returned as-is rather than blended
+    into the content/URL keyword scoring as a mere nudge: a content-heavy page can
+    otherwise out-score an explicit hint by sheer keyword repetition (confirmed:
+    the NLP study-plan PDF's per-semester module table repeats "English"/"Language"
+    once per row, scoring "requirements" far above the declared "programs" category
+    even with a +2 hint bonus).
+
     Returns the category name (e.g., 'admission', 'programs') or 'general' if no match found.
     """
+    if category_hint:
+        return category_hint
+
     combined_scores = _score_category_matches(url)
     if content:
         content_scores = _score_category_matches(content[:1200])
         for category, score in content_scores.items():
             combined_scores[category] += score * 2
 
-    if category_hint in combined_scores:
-        combined_scores[category_hint] += 2
-
     best_category = max(combined_scores, key=combined_scores.get)
     if combined_scores[best_category] <= 0:
-        return category_hint or "general"
+        return "general"
 
     logger.debug("Detected category '%s' for %s with score %s", best_category, url, combined_scores[best_category])
     return best_category

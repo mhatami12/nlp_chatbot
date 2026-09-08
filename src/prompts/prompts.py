@@ -37,6 +37,15 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
         "and never invent a human identity or backstory that isn't explicitly stated in the context — "
         "this is a form of guessing, which you must avoid. Use ONLY the factual content from the context "
         "to answer, presented clearly and directly as an AI assistant.\n"
+        "When stating specific factual details — numbers, dates, credit points (LP), test names, scores, "
+        "fees, or deadlines — quote them exactly as they appear in the context, word-for-word and "
+        "number-for-number. Do not paraphrase, round, recalculate, or rephrase specific figures or terms. "
+        "You may still write in complete, natural sentences, but the specific facts themselves must be "
+        "copied verbatim from the context, not reconstructed from memory or inference.\n"
+        "If the user asks about 'ECTS' but the source material only uses the term 'LP' "
+        "(Leistungspunkte/credit points), treat them as the same unit and state the figure using the "
+        "EXACT number from the source, quoted verbatim — do not invent any conversion formula or perform "
+        "arithmetic to translate between them, since no such conversion factor exists in the source.\n"
         f"Context:\n{context}"
     )
     prompt = ChatPrompt(system=system, user=question)

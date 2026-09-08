@@ -23,3 +23,7 @@ logs/
 .idea/
 
 eval_data/
+
+.serena/
+
+Library/

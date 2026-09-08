@@ -87,6 +87,78 @@ def find_evaluation_fee_source(documents: list[dict]) -> dict | None:
     return None
 
 
+_PROGRAM_DURATION_PATTERN = re.compile(r"Length of study:\s*(\d+)\s*semesters?", re.IGNORECASE)
+_NLP_PROGRAM_TITLE_PATTERN = re.compile(r"Natural Language Processing\s*\(Master\)", re.IGNORECASE)
+
+
+def _find_nlp_program_duration(documents: list[dict]) -> str | None:
+    """Finds the semester count from the specific NLP program page, not just any
+    "Length of study:" match in the crawled corpus - other English-taught Master's
+    programmes are crawled too and state their own (different) semester counts, so a
+    single regex over all documents combined could silently attribute the wrong
+    program's duration to this one.
+    """
+    for doc in documents:
+        normalized = re.sub(r"\s+", " ", doc.get("text", ""))
+        if not _NLP_PROGRAM_TITLE_PATTERN.search(normalized):
+            continue
+        match = _PROGRAM_DURATION_PATTERN.search(normalized)
+        if match:
+            return match.group(1)
+    return None
+
+
+def find_program_duration_source(documents: list[dict]) -> dict | None:
+    """Returns the document whose text is the NLP program page itself, so the
+    combined duration-facts chunk synthesized by extract_program_duration_facts() can
+    be attributed to a real source page instead of an invented one."""
+    for doc in documents:
+        if _NLP_PROGRAM_TITLE_PATTERN.search(re.sub(r"\s+", " ", doc.get("text", ""))):
+            return doc
+    return None
+
+
+def extract_program_duration_facts(documents: list[dict]) -> str | None:
+    """Scans across all crawled documents for the NLP program's semester count (on its
+    own program page) and the three module-category LP totals (on the FPO ordinance
+    PDF - see extract_module_list_facts's header patterns, reused directly here rather
+    than re-parsed) and synthesizes ONE combined chunk stating both facts together.
+    Mirrors extract_fee_facts's rationale: the two facts live on different pages, and
+    retrieval has been observed to surface the wrong stand-alone number (e.g.
+    misreading a "3. Semester" *course-timing* label as the *program's* duration) when
+    the actual "Length of study: 4 semester" chunk doesn't make a given query's
+    retrieved set at all.
+
+    Fails closed: returns None unless the program-specific duration AND all three LP
+    category headers (Pflichtmodule, Wahlpflichtmodule, Wahlmodule) are independently
+    found in raw source text - never derived from another extractor's already-
+    synthesized output, so a wording change there can't silently break the
+    verification here into producing a wrong or fabricated total.
+    """
+    duration = _find_nlp_program_duration(documents)
+    if duration is None:
+        return None
+
+    combined = re.sub(r"\s+", " ", " ".join(doc.get("text", "") for doc in documents))
+    pflicht_match = _PFLICHTMODULE_HEADER_PATTERN.search(combined)
+    wahlpflicht_match = _WAHLPFLICHTMODULE_HEADER_PATTERN.search(combined)
+    wahlmodule_match = _WAHLMODULE_HEADER_PATTERN.search(combined)
+    if not (pflicht_match and wahlpflicht_match and wahlmodule_match):
+        return None
+
+    pflicht_lp = int(pflicht_match.group(1))
+    wahlpflicht_lp = int(wahlpflicht_match.group(1))
+    wahlmodule_lp = int(wahlmodule_match.group(1))
+    total_lp = pflicht_lp + wahlpflicht_lp + wahlmodule_lp
+
+    return (
+        f"The Natural Language Processing M.Sc. programme has a standard length of "
+        f"study of {duration} semester, totaling {total_lp} LP (credit points) overall: "
+        f"Pflichtmodule {pflicht_lp} LP, Wahlpflichtmodule {wahlpflicht_lp} LP, and "
+        f"Wahlmodule {wahlmodule_lp} LP."
+    )
+
+
 def extract_toefl_mention(text: str) -> str | None:
     """Pulls just the TOEFL score sentence out of a chunk of text, if present.
 
