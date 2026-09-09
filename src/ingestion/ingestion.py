@@ -15,6 +15,7 @@ from src.chunking.chunking import (
     find_program_duration_source,
 )
 from src.config import settings
+from src.retrieval.corpus_frequency import invalidate_cache as invalidate_corpus_frequency_cache
 
 # Extractors that scan a single document's raw text for a specific fact pattern and
 # synthesize one dense, self-contained chunk. Each fails closed (returns None) when
@@ -285,6 +286,7 @@ def run_ingestion(
     documents = load_all_documents(data_dir, allow_local_fallback=allow_local_fallback)
     _clear_collection(collection)
     chunks_stored = ingest_documents(collection, documents)
+    invalidate_corpus_frequency_cache()
     logger.info(
         "Ingestion run complete: %d document(s), %d chunk(s)",
         len(documents),

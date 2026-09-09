@@ -22,6 +22,39 @@ _TOEFL_SCORE_PATTERN = re.compile(
 )
 _CEF_LEVEL_PATTERN = re.compile(r"equivalent to\s+([A-C][12])\s+of the CEF", re.IGNORECASE)
 
+# The proof-of-English-proficiency page states its validity window, its two
+# score-report caveats, and its exemptions list in sentences separate from the
+# IELTS/TOEFL/CEF ones above - each pattern here is scoped to exactly the one
+# sentence, kept independent so a page missing one of these (e.g. no exemptions
+# section) still lets the others through rather than failing the whole batch.
+_PROFICIENCY_VALIDITY_PATTERN = re.compile(
+    r"test must have been taken within the last\s+(\w+)\s+years", re.IGNORECASE
+)
+# Wildcards (`.{0,N}`) stand in for the quote glyph around the term - source pages
+# inconsistently use straight or curly quotes, and matching on the surrounding
+# words rather than a specific quote character keeps this working either way.
+_SCORE_REPORT_NOT_SUFFICIENT_PATTERN = re.compile(
+    r"Test Taker Score Report.{0,5}is not sufficient as proof of the score", re.IGNORECASE
+)
+_TOEFL_VALID_REPORT_REQUIRED_PATTERN = re.compile(
+    r"valid.{0,3}Test Results Report.{0,3}directly from TOEFL,?\s*enrolment is not possible",
+    re.IGNORECASE,
+)
+_NATIVE_SPEAKER_COUNTRIES_PATTERN = re.compile(
+    r"Native speaker coming from\s+(.+?)(?=\s*Two years of full time study|\.|$)",
+    re.IGNORECASE,
+)
+_TWO_YEARS_STUDY_COUNTRIES_PATTERN = re.compile(
+    r"Two years of full time study in an English taught program,?\s*"
+    r"undertaken within the past two years,?\s*in one of these countries:\s*(.+?)\.",
+    re.IGNORECASE,
+)
+_ABITUR_EXEMPTION_PATTERN = re.compile(
+    r"At least\s+(\d+)\s+school years of English in secondary education and at least\s+"
+    r"(\d+)\s+points in English at .Abitur. level \(only Germany and Luxembourg\)",
+    re.IGNORECASE,
+)
+
 # Sentences scoped to one narrow applicant subgroup that source pages state right next
 # to general "how do I apply" text, with nothing marking the boundary. Left in place,
 # paragraph chunking glues them to the general instructions and the model presents them
@@ -180,12 +213,26 @@ def extract_toefl_mention(text: str) -> str | None:
 def extract_english_proficiency_facts(text: str) -> str | None:
     """Scans raw source text for the English-proficiency requirements page and
     synthesizes one clean, self-contained chunk listing every accepted test together
-    with its exact score threshold - normal paragraph chunking fragments the tests and
-    their thresholds across separate chunks, and ranking instability on the shared
-    index can drop the fragment holding the actual numbers.
+    with its exact score threshold, the test's validity window, both score-report
+    caveats, and the full exemptions list - normal paragraph chunking fragments all
+    of this across separate chunks (one page produces 7 distinct non-redundant
+    fact-fragments; see the retrieval investigation this extends), and top-k
+    retrieval only ever has room for 3-4 of them, so whichever fragment loses out
+    varies from query to query. Originally this only covered the 4 tests + CEF
+    level, which is why a `?` was still landing without the exemptions/validity/
+    score-report facts even though they were correctly categorized and retrievable
+    on their own - they just couldn't all fit in the same top-k pull as the tests.
+    Folding every fact into the one synthesized chunk removes that capacity
+    contention entirely, mirroring extract_fee_facts's rationale for its own
+    multi-fact page.
 
-    Fails closed: returns None unless both the IELTS and TOEFL score patterns are
-    actually found in `text`, so this never fabricates a number that isn't in the source.
+    Fails closed at two levels: the whole chunk returns None unless both the IELTS
+    and TOEFL score patterns are found (unchanged from before), and each of the
+    newly added facts (validity window, the two score-report caveats, the three
+    exemption conditions) is independently gated on its own pattern actually
+    matching `text` - a page with the tests but no exemptions section still
+    produces a valid (shorter) chunk rather than fabricating an exemptions list
+    that isn't there.
     """
     normalized = re.sub(r"\s+", " ", text)
 
@@ -215,6 +262,38 @@ def extract_english_proficiency_facts(text: str) -> str | None:
         f"TOEFL: at least {computer} points (computer-based), {paper} points (paper-based), "
         f"or {internet} points (internet-based)."
     )
+
+    validity_match = _PROFICIENCY_VALIDITY_PATTERN.search(normalized)
+    if validity_match:
+        facts.append(f"The test must have been taken within the last {validity_match.group(1)} years.")
+
+    if _SCORE_REPORT_NOT_SUFFICIENT_PATTERN.search(normalized):
+        facts.append('The "Test Taker Score Report" alone is not sufficient as proof of the score.')
+    if _TOEFL_VALID_REPORT_REQUIRED_PATTERN.search(normalized):
+        facts.append('Without a valid "Test Results Report" sent directly from TOEFL, enrolment is not possible.')
+
+    native_speaker_match = _NATIVE_SPEAKER_COUNTRIES_PATTERN.search(normalized)
+    if native_speaker_match:
+        exemptions = [f"native speakers coming from {native_speaker_match.group(1).strip()}"]
+        two_years_match = _TWO_YEARS_STUDY_COUNTRIES_PATTERN.search(normalized)
+        if two_years_match:
+            exemptions.append(
+                "applicants with two years of full-time study in an English-taught program, "
+                "undertaken within the past two years, in one of these countries: "
+                f"{two_years_match.group(1).strip()}"
+            )
+        abitur_match = _ABITUR_EXEMPTION_PATTERN.search(normalized)
+        if abitur_match:
+            exemptions.append(
+                f"applicants with at least {abitur_match.group(1)} school years of English in "
+                f"secondary education and at least {abitur_match.group(2)} points in English at "
+                "Abitur level (only Germany and Luxembourg)"
+            )
+        facts.append(
+            "Applicants are exempt from providing this proof if at least one of the following "
+            "conditions is met: " + "; ".join(exemptions) + "."
+        )
+
     return " ".join(facts)
 
 

@@ -3,7 +3,6 @@
 cutoff, since LlamaIndex's default query engine doesn't replicate either.
 """
 import logging
-import math
 import re
 from typing import Optional
 
@@ -14,6 +13,12 @@ from llama_index.core.schema import NodeWithScore, QueryBundle
 from src.config import settings
 
 logger = logging.getLogger(__name__)
+
+# Metadata key the vector leg of hybrid search (see VectorDistanceTaggingRetriever
+# in src/retrieval/retrieval.py) stashes its real cosine distance under, since
+# fusion and CrossEncoder reranking both overwrite NodeWithScore.score with an
+# unrelated value before DistanceThresholdPostprocessor ever runs.
+VECTOR_DISTANCE_METADATA_KEY = "_vector_distance"
 
 # Question keywords mapped to categories
 QUESTION_CATEGORY_KEYWORDS = {
@@ -48,20 +53,23 @@ def _detect_question_categories(question: str) -> list[str]:
 
 
 class DistanceThresholdPostprocessor(BaseNodePostprocessor):
-    """Drops nodes whose cosine distance exceeds max_distance - the same
-    cutoff settings.max_retrieval_distance enforces, so a poor semantic
-    match doesn't get forced into context just to fill out top-k.
+    """Drops nodes whose real cosine distance exceeds max_distance - the same
+    cutoff settings.max_retrieval_distance enforces, so a poor semantic match
+    doesn't get forced into context just to fill out top-k.
 
-    ChromaVectorStore encodes similarity as exp(-distance) (see
-    llama_index/vector_stores/chroma/base.py: `similarity_score =
-    math.exp(-distance)`), so this inverts that to recover the distance for
-    the threshold check.
-
-    Must run directly on VectorIndexRetriever output (see
-    ScoreThresholdVectorRetriever in src/retrieval/retrieval.py), before
-    QueryFusionRetriever overwrites every node's score with a fused rank
-    score - by the time a node reaches a query-engine-level postprocessor,
-    the real cosine distance is no longer recoverable from node.score.
+    Reads the distance from node.metadata[VECTOR_DISTANCE_METADATA_KEY] rather
+    than node.score. ChromaVectorStore encodes similarity as exp(-distance)
+    (see llama_index/vector_stores/chroma/base.py: `similarity_score =
+    math.exp(-distance)`), but by the time a node reaches this postprocessor
+    it has typically been through QueryFusionRetriever (overwrites .score with
+    a fused relative-score) and CrossEncoder reranking (overwrites .score
+    again with a relevance score) - neither is a distance, so the original
+    value has to have been captured off VectorIndexRetriever's raw output
+    ahead of time and carried through in metadata (see
+    VectorDistanceTaggingRetriever in src/retrieval/retrieval.py) rather than
+    read from .score here. A node with no stashed distance - a keyword-only
+    match that never appeared in the vector leg - has nothing to threshold
+    against and is kept rather than dropped.
     """
 
     max_distance: float = Field(default=settings.max_retrieval_distance)
@@ -75,11 +83,8 @@ class DistanceThresholdPostprocessor(BaseNodePostprocessor):
     ) -> list[NodeWithScore]:
         kept = []
         for node in nodes:
-            if node.score is None:
-                kept.append(node)
-                continue
-            distance = -math.log(node.score) if node.score > 0 else float("inf")
-            if distance <= self.max_distance:
+            distance = node.node.metadata.get(VECTOR_DISTANCE_METADATA_KEY)
+            if distance is None or distance <= self.max_distance:
                 kept.append(node)
         return kept
 

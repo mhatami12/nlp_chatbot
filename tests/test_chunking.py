@@ -40,6 +40,21 @@ TOEFL (Code 9208): at least 215 points (computer based) or 550 points (paper bas
 80 points (internet based)
 """
 
+ENGLISH_PROFICIENCY_PAGE_TEXT_WITH_EXEMPTIONS = ENGLISH_PROFICIENCY_PAGE_TEXT + """
+The test must have been taken within the last three years.
+The "Test Taker Score Report" is not sufficient as proof of the score.
+Without a valid "Test Results Report" directly from TOEFL, enrolment is not possible.
+Applicants are exempt from providing above proof of English language proficiency if at
+least one of the following conditions is met:
+Native speaker coming from Great Britain, North Ireland, Ireland, USA, Canada, Australia,
+New Zealand or Malta
+Two years of full time study in an English taught program, undertaken within the past two
+years, in one of these countries: Great Britain, North Ireland, Ireland, USA, Canada,
+Australia, New Zealand or Malta.
+At least 5 school years of English in secondary education and at least 5 points in English
+at "Abitur" level (only Germany and Luxembourg)
+"""
+
 UNRELATED_PAGE_TEXT = "This page is about the NLP master's program curriculum and modules."
 
 # Mirrors the real FPO PDF's raw extraction produced by web_loader's pdfplumber
@@ -152,6 +167,42 @@ def test_extract_english_proficiency_facts_returns_none_when_toefl_missing():
 def test_extract_english_proficiency_facts_returns_none_for_unrelated_text():
     assert extract_english_proficiency_facts(UNRELATED_PAGE_TEXT) is None
     assert extract_english_proficiency_facts("") is None
+
+
+def test_extract_english_proficiency_facts_includes_validity_score_report_and_exemptions():
+    result = extract_english_proficiency_facts(ENGLISH_PROFICIENCY_PAGE_TEXT_WITH_EXEMPTIONS)
+    assert result is not None
+    # original test-list facts still present
+    assert "6.5 points" in result
+    assert "215 points" in result
+    # validity window
+    assert "within the last three years" in result
+    # both score-report caveats
+    assert "Test Taker Score Report" in result and "not sufficient" in result
+    assert "Test Results Report" in result and "enrolment is not possible" in result
+    # exemptions
+    assert "Great Britain, North Ireland, Ireland, USA, Canada, Australia, New Zealand or Malta" in result
+    assert "two years of full-time study" in result
+    assert "Abitur level" in result
+
+
+def test_extract_english_proficiency_facts_omits_optional_subfacts_when_absent():
+    # Base fixture has no validity/score-report/exemptions sentences - each added
+    # sub-fact is independently gated on its own pattern, so the chunk must still be
+    # produced (tests are present) without any of them being fabricated.
+    result = extract_english_proficiency_facts(ENGLISH_PROFICIENCY_PAGE_TEXT)
+    assert result is not None
+    assert "exempt" not in result.lower()
+    assert "within the last" not in result
+    assert "Score Report" not in result
+
+
+def test_extract_english_proficiency_facts_omits_abitur_when_only_native_speaker_exemption_present():
+    text_without_abitur = ENGLISH_PROFICIENCY_PAGE_TEXT_WITH_EXEMPTIONS.split('At least 5 school years')[0]
+    result = extract_english_proficiency_facts(text_without_abitur)
+    assert result is not None
+    assert "native speakers coming from" in result
+    assert "Abitur" not in result
 
 
 def test_extract_toefl_mention_returns_the_scores():

@@ -1,6 +1,16 @@
-"""LlamaIndex-based hybrid retrieval pipeline: keyword+vector hybrid
-search, category-aware filtering, and a distance-threshold cutoff that
-declines to answer instead of forcing a response from irrelevant context.
+"""LlamaIndex-based hybrid retrieval pipeline: keyword+vector hybrid search
+over a widened candidate pool, local CrossEncoder reranking down to the
+final context size, category-aware filtering, and a distance-threshold
+cutoff that declines to answer instead of forcing a response from
+irrelevant context.
+
+Pipeline order: hybrid fusion retrieval (candidate pool, see
+rerank_candidate_pool_size) -> CrossEncoder rerank -> top-k -> category
+filter + distance threshold (on the reranked top-k, not before - see
+DistanceThresholdPostprocessor's docstring for why the distance check has
+to read from node metadata rather than node.score to survive both fusion
+and reranking) -> context -> build_prompt -> Settings.llm.chat -> answer
+fabrication guards.
 
 Built on LlamaIndex's retriever/postprocessor primitives (see
 src/retrieval/postprocessors.py for the two custom NodePostprocessors),
@@ -15,6 +25,7 @@ generated answer text and retrieved hits, independent of retrieval
 mechanics, so they live alongside the orchestration that calls them.
 """
 import logging
+import math
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -24,12 +35,15 @@ from llama_index.core.llms import ChatMessage, MessageRole
 from llama_index.core.retrievers import BaseRetriever, QueryFusionRetriever, VectorIndexRetriever
 from llama_index.core.retrievers.fusion_retriever import FUSION_MODES
 from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode
+from sentence_transformers import CrossEncoder
 
 from src.api.schemas import SourceHit
 from src.chunking.chunking import extract_mandatory_module_entries
 from src.config import settings
+from src.llm.model_provider import _resolve_device
 from src.prompts.prompts import build_prompt
 from src.retrieval.postprocessors import (
+    VECTOR_DISTANCE_METADATA_KEY,
     CategoryFilterPostprocessor,
     DistanceThresholdPostprocessor,
     _detect_question_categories,
@@ -78,23 +92,69 @@ _KEYWORD_STOPWORDS = {
 
 import spacy
 
+from src.retrieval.corpus_frequency import get_document_frequency, get_phrase_document_frequency
+
 nlp = spacy.load("en_core_web_sm")
 
+# Measured against the live collection (1951 chunks, single-institution corpus):
+# almost every word falls under 5% - "degree" 3.4%, "programme" 3.5%, "application"
+# 2.9%, "semester" 3.0%, "english" 2.2%, "admission" 1.3% all sit well below this and
+# stay eligible. Only a small top cluster clears 5%: "trier" 40.6%, "university"
+# 10.7%, "campus" 6.9%, "students" 5.1%, "information" 5.3% - words that describe the
+# corpus itself (every page is a Trier University page) rather than what a specific
+# question is about. The 20-25% suggested as a starting point turned out too high for
+# a corpus this topically narrow: at that threshold only "trier" would be excluded,
+# and "university" (10.7%) would still pass through as if it were a good
+# discriminator. 5% is the actual cut point in the real distribution between that
+# generic top cluster and everything else - not a round-number guess.
+_MAX_KEYWORD_DOCUMENT_FREQUENCY = 0.05
 
-def _extract_keywords(question: str, max_keywords: int = 6) -> list[str]:
+
+def _is_too_common(candidate: str, collection: "chromadb.Collection") -> bool:
+    frequency = (
+        get_phrase_document_frequency(candidate, collection)
+        if " " in candidate
+        else get_document_frequency(candidate, collection)
+    )
+    return frequency > _MAX_KEYWORD_DOCUMENT_FREQUENCY
+
+
+def _extract_keywords(
+    question: str, max_keywords: int = 6, collection: "chromadb.Collection | None" = None
+) -> list[str]:
     doc = nlp(question)
 
     keywords = []
 
-    # 1. Named Entities
+    # GPE (country/geopolitical) entities usually describe the *user's* personal
+    # circumstances (their home country) rather than a topic the knowledge base is
+    # organized around (admission/fees/programs, not applicant nationality) -
+    # including one as a $contains keyword pulls in chunks that merely happen to
+    # mention that country, unrelated to what's actually being asked. Tracked as
+    # per-token text (not per-entity-string) because a GPE token is usually also
+    # tagged PROPN and would otherwise leak back in through the POS-tag pass below
+    # - and a multi-word GPE like "New Zealand" tokenizes into two separate PROPN
+    # tokens, so a whole-entity-string exclusion wouldn't catch them individually
+    # anyway. Other entity types (ORG, NORP, LANGUAGE, ...) are left alone: they've
+    # been observed to be genuinely topical for this KB (e.g. "ECTS", "German").
+    excluded_gpe_token_texts = {
+        token.text.lower().strip() for ent in doc.ents if ent.label_ == "GPE" for token in ent
+    }
+
+    # 1. Named Entities (non-GPE)
     for ent in doc.ents:
         text = ent.text.lower().strip()
 
+        if ent.label_ == "GPE":
+            continue
         if len(text) > 2 and text not in _KEYWORD_STOPWORDS:
             keywords.append(text)
 
-    # 2. Important POS tags
-    important_pos = {"NOUN", "PROPN", "ADJ"}
+    # 2. Important POS tags. NOUN/PROPN only - ADJ dropped: adjectives ("whole",
+    # "many", "total", "various", "additional") are frequently generic filler
+    # rather than a discriminative search term, the same low-information-word
+    # problem the RRF fusion weighting already accounts for on the retrieval side.
+    important_pos = {"NOUN", "PROPN"}
 
     for token in doc:
         word = token.text.lower().strip()
@@ -103,6 +163,7 @@ def _extract_keywords(question: str, max_keywords: int = 6) -> list[str]:
             token.pos_ in important_pos
             and len(word) > 2
             and word not in _KEYWORD_STOPWORDS
+            and word not in excluded_gpe_token_texts
             and word.isalpha()
         ):
             keywords.append(word)
@@ -113,6 +174,17 @@ def _extract_keywords(question: str, max_keywords: int = 6) -> list[str]:
     for keyword in keywords:
         if keyword not in unique_keywords:
             unique_keywords.append(keyword)
+
+    # 4. Corpus-wide document-frequency filter. A word that shows up in a large
+    # fraction of chunks regardless of topic is a poor $contains discriminator no
+    # matter its POS tag or entity type - this replaces hand-maintaining a growing
+    # stopword list with a threshold computed from the actual corpus (see
+    # _MAX_KEYWORD_DOCUMENT_FREQUENCY above). Applied before truncating to
+    # max_keywords so a generic word doesn't occupy a slot a real discriminator
+    # could have used. Skipped (no-op) when no collection is supplied, e.g. ad-hoc
+    # calls that only want the raw spaCy-based candidates.
+    if collection is not None:
+        unique_keywords = [kw for kw in unique_keywords if not _is_too_common(kw, collection)]
 
     return unique_keywords[:max_keywords]
 
@@ -325,7 +397,7 @@ class ChromaKeywordRetriever(BaseRetriever):
         super().__init__()
 
     def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
-        keywords = _extract_keywords(query_bundle.query_str)
+        keywords = _extract_keywords(query_bundle.query_str, collection=self._collection)
         logger.info(f"Retrieving keywords: {keywords}")
         if not keywords:
             return []
@@ -360,33 +432,42 @@ class ChromaKeywordRetriever(BaseRetriever):
         return scored_nodes[: self._similarity_top_k]
 
 
-class ScoreThresholdVectorRetriever(BaseRetriever):
-    """Vector-only leg of hybrid search: VectorIndexRetriever with
-    DistanceThresholdPostprocessor applied immediately to its own (real,
-    pre-fusion) similarity scores. See DistanceThresholdPostprocessor's
-    docstring for why the threshold has to be enforced here rather than as a
-    query-engine-level postprocessor.
+class VectorDistanceTaggingRetriever(BaseRetriever):
+    """Vector-only leg of hybrid search. Doesn't threshold by distance itself -
+    see retrieve() for why that check now happens after reranking instead. Its
+    job here is narrower: tag each node's real cosine distance into metadata
+    (under VECTOR_DISTANCE_METADATA_KEY) before returning it, since both
+    QueryFusionRetriever and the CrossEncoder reranker overwrite
+    NodeWithScore.score downstream, and DistanceThresholdPostprocessor needs
+    the original value to still be recoverable by the time it finally runs.
     """
 
-    def __init__(self, index: VectorStoreIndex, similarity_top_k: int, max_distance: float):
+    def __init__(self, index: VectorStoreIndex, similarity_top_k: int):
         self._inner = VectorIndexRetriever(index=index, similarity_top_k=similarity_top_k)
-        self._distance_postprocessor = DistanceThresholdPostprocessor(max_distance=max_distance)
         super().__init__()
 
     def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
         nodes = self._inner.retrieve(query_bundle)
-        return self._distance_postprocessor.postprocess_nodes(nodes, query_bundle)
+        for node in nodes:
+            # ChromaVectorStore encodes similarity as exp(-distance); invert it
+            # back to the real distance (see DistanceThresholdPostprocessor).
+            if node.score is not None and node.score > 0:
+                node.node.metadata[VECTOR_DISTANCE_METADATA_KEY] = -math.log(node.score)
+        return nodes
 
 
-def _build_fusion_retriever(collection: "chromadb.Collection", k: int) -> QueryFusionRetriever:
+def _build_fusion_retriever(collection: "chromadb.Collection") -> QueryFusionRetriever:
+    """Builds the hybrid candidate-pool retriever. Sized to
+    settings.rerank_candidate_pool_size (~20-30) rather than to the final
+    context size - reranking needs real material to choose from, not just a
+    re-sort of an already-narrow top-k. The final cut to top-k happens in
+    retrieve(), after CrossEncoder reranking.
+    """
     index = build_llamaindex_vector_index(collection)
+    pool_size = settings.rerank_candidate_pool_size
 
-    vector_retriever = ScoreThresholdVectorRetriever(
-        index=index,
-        similarity_top_k=k * 2,
-        max_distance=settings.max_retrieval_distance,
-    )
-    keyword_retriever = ChromaKeywordRetriever(collection=collection, similarity_top_k=k * 2)
+    vector_retriever = VectorDistanceTaggingRetriever(index=index, similarity_top_k=pool_size)
+    keyword_retriever = ChromaKeywordRetriever(collection=collection, similarity_top_k=pool_size)
 
     return QueryFusionRetriever(
         retrievers=[vector_retriever, keyword_retriever],
@@ -406,17 +487,49 @@ def _build_fusion_retriever(collection: "chromadb.Collection", k: int) -> QueryF
         # anything at all.
         mode=FUSION_MODES.RELATIVE_SCORE,
         retriever_weights=[0.8, 0.2],  # vector is the primary signal; keyword is a minority tie-breaker
-        similarity_top_k=k,
+        similarity_top_k=pool_size,
         num_queries=1,  # no LLM query-expansion - fuse exactly the two signals we have
         use_async=False,
     )
 
 
+# Local, CPU/MPS-friendly cross-encoder - no server or API dependency. Loaded
+# once at import time (same pattern as the spaCy `nlp` model above) rather than
+# per-request, since model loading dominates latency far more than a single
+# rerank call does.
+_reranker = CrossEncoder(settings.reranker_model, device=_resolve_device(settings.device))
+
+
+def _rerank_nodes(question: str, nodes: list[NodeWithScore], top_n: int) -> list[NodeWithScore]:
+    """Cross-encoder reranking: unlike the bi-encoder dense retriever (which
+    embeds the question and each chunk independently, then compares vectors),
+    a cross-encoder scores the (question, chunk) pair jointly through one
+    forward pass, which is slower per-pair but a substantially stronger
+    relevance signal - viable here specifically because it only has to run
+    over the widened candidate pool (~20-30 nodes), not the whole corpus.
+
+    Overwrites each returned node's .score with the cross-encoder's own
+    relevance score (previously the fused relative-score from
+    QueryFusionRetriever) - by this point in the pipeline the fused score has
+    already done its job of picking the candidate pool, and the cross-encoder
+    score is the more meaningful signal for whatever reads SourceHit.distance
+    afterward (see _node_to_source_hit).
+    """
+    if not nodes:
+        return []
+    pairs = [(question, node.node.get_content()) for node in nodes]
+    scores = _reranker.predict(pairs)
+    reranked = sorted(zip(nodes, scores), key=lambda pair: pair[1], reverse=True)
+    return [
+        NodeWithScore(node=node.node, score=float(score))
+        for node, score in reranked[:top_n]
+    ]
+
+
 def _node_to_source_hit(node_with_score: NodeWithScore) -> SourceHit:
     metadata = node_with_score.node.metadata or {}
-    # Not a true cosine distance once fusion has run (fused nodes carry a
-    # weighted, min-max-normalized relative-score, not exp(-distance)) -
-    # informational only.
+    # Cross-encoder relevance score, not a true cosine distance (see
+    # _rerank_nodes) - informational only, higher is better rather than lower.
     score = node_with_score.score
     return SourceHit(
         text=node_with_score.node.get_content(),
@@ -430,24 +543,39 @@ def _node_to_source_hit(node_with_score: NodeWithScore) -> SourceHit:
 def retrieve(
     collection: "chromadb.Collection", question: str, k: int | None = None
 ) -> tuple[list[SourceHit], list[str]]:
-    """Fused hybrid search, then category filtering. Returns (hits, categories_used)."""
+    """Fused hybrid search over a widened candidate pool -> CrossEncoder rerank
+    down to k -> category filter + distance threshold on that reranked top-k
+    (not before - a chunk that reranking correctly surfaced shouldn't have
+    already been discarded by a pre-rerank filter working off cruder signals).
+    Returns (hits, categories_used).
+    """
     k = k or settings.default_k
-    retriever = _build_fusion_retriever(collection, k)
+    retriever = _build_fusion_retriever(collection)
     query_bundle = QueryBundle(question)
 
-    nodes = retriever.retrieve(query_bundle)
+    candidate_nodes = retriever.retrieve(query_bundle)
+    reranked_nodes = _rerank_nodes(question, candidate_nodes, top_n=k)
+
     categories_used = _detect_question_categories(question)
-    nodes = CategoryFilterPostprocessor().postprocess_nodes(nodes, query_bundle)
+    nodes = CategoryFilterPostprocessor().postprocess_nodes(reranked_nodes, query_bundle)
+    nodes = DistanceThresholdPostprocessor(
+        max_distance=settings.max_retrieval_distance
+    ).postprocess_nodes(nodes, query_bundle)
 
     hits = [_node_to_source_hit(n) for n in nodes]
-    logger.info("Retrieved %d hit(s) via LlamaIndex hybrid pipeline", len(hits))
+    logger.info(
+        "Retrieved %d hit(s) via LlamaIndex hybrid pipeline (reranked from %d candidate(s))",
+        len(hits),
+        len(candidate_nodes),
+    )
     return hits, categories_used
 
 
 def answer_question(collection: "chromadb.Collection", question: str, k: int | None = None) -> AnswerResult:
-    """Orchestrates a full retrieval pass: validate -> hybrid retrieve ->
-    category filter -> empty-context short circuit (never forces an answer
-    from irrelevant context) -> build_prompt -> Settings.llm.chat -> answer
+    """Orchestrates a full retrieval pass: validate -> hybrid retrieve (widened
+    pool -> CrossEncoder rerank -> category filter + distance threshold, see
+    retrieve()) -> empty-context short circuit (never forces an answer from
+    irrelevant context) -> build_prompt -> Settings.llm.chat -> answer
     fabrication guards.
     """
     logger.info("Answering question via LlamaIndex pipeline: %r", question)

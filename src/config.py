@@ -41,6 +41,14 @@ class Settings(BaseSettings):
     # gap between the two clusters, closer to the out-of-scope side so genuine
     # in-scope questions aren't rejected.
     max_retrieval_distance: float = 0.45
+    # Lightweight CPU/MPS-friendly cross-encoder for reranking the fused
+    # candidate pool down to the final context size - no server/API dependency,
+    # runs locally alongside the bge-m3 embedder and Qwen generator.
+    reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    # Size of the candidate pool each hybrid-search leg fetches for the reranker
+    # to choose from - wider than the final context size so reranking has real
+    # material to work with, not just re-sorting an already-narrow top-k.
+    rerank_candidate_pool_size: int = 25
     hf_model_repo: str = "Qwen/Qwen2.5-3B-Instruct"
     device: str = "auto"
     max_new_tokens: int = 512
