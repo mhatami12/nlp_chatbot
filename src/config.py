@@ -52,7 +52,12 @@ class Settings(BaseSettings):
     hf_model_repo: str = "Qwen/Qwen2.5-3B-Instruct"
     device: str = "auto"
     max_new_tokens: int = 512
-    repetition_penalty: float = 1.15
+    # 1.05 matches Qwen2.5-Instruct's own published generation_config.json default.
+    # Higher values (e.g. 1.15) combined with greedy decoding (do_sample=False below)
+    # can push the model off its preferred token path once common tokens get
+    # penalized, which for Qwen surfaces as drifting into Chinese output -
+    # observed with Qwen2.5-7B, more pronounced there than on the 3B model.
+    repetition_penalty: float = 1.05
     generation_timeout_s: float = 90.0
     log_dir: Path = BASE_DIR / "logs"
     log_level: str = "INFO"

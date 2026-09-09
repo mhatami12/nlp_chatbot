@@ -56,14 +56,37 @@ def _dtype_for_device(device: str) -> torch.dtype:
     return torch.bfloat16
 
 
+def _resolve_stopping_ids(model_repo: str) -> list[int]:
+    """Reads eos_token_id from the given repo's own generation_config.json (the same
+    file model.generate() itself reads), falling back to the tokenizer's eos_token_id
+    for repos that don't ship one. Normalized to a list: some chat models (e.g.
+    Qwen2.5) declare multiple valid end-of-turn tokens (e.g. both <|im_end|> and
+    <|endoftext|>) as a list rather than a single int - and that list only shows up
+    in generation_config.json, not on the tokenizer itself.
+    """
+    try:
+        eos_token_id = transformers.GenerationConfig.from_pretrained(model_repo).eos_token_id
+    except OSError:
+        eos_token_id = None
+    if eos_token_id is None:
+        tokenizer = transformers.AutoTokenizer.from_pretrained(model_repo)
+        eos_token_id = tokenizer.eos_token_id
+    if eos_token_id is None:
+        return []
+    if isinstance(eos_token_id, list):
+        return eos_token_id
+    return [eos_token_id]
+
+
 def configure_llamaindex_llm(device: str) -> None:
-    """Configures Settings.llm with Qwen2.5-3B-Instruct on the given device."""
+    """Configures Settings.llm with whatever chat model settings.hf_model_repo points at."""
     Settings.llm = HuggingFaceLLM(
         model_name=settings.hf_model_repo,
         tokenizer_name=settings.hf_model_repo,
         device_map=device,
         model_kwargs={_DTYPE_KWARG: _dtype_for_device(device)},
         generate_kwargs={"do_sample": False, "repetition_penalty": settings.repetition_penalty},
+        stopping_ids=_resolve_stopping_ids(settings.hf_model_repo),
         max_new_tokens=settings.max_new_tokens,
         is_chat_model=True,
     )
