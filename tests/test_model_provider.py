@@ -1,6 +1,6 @@
 from unittest.mock import MagicMock, patch
 
-from src.llm.model_provider import ModelProvider, _resolve_device, get_model_provider
+from src.llm.model_provider import _resolve_device, _resolve_stopping_ids
 
 
 def test_resolve_device_passes_through_explicit_device():
@@ -15,107 +15,60 @@ def test_resolve_device_auto_falls_back_to_cpu_when_no_accelerator():
         assert _resolve_device("auto") == "cpu"
 
 
-def test_resolve_device_auto_prefers_cuda():
-    with patch("src.llm.model_provider.torch.cuda.is_available", return_value=True):
+def test_resolve_device_auto_prefers_cuda_single_gpu():
+    with patch("src.llm.model_provider.torch.cuda.is_available", return_value=True), patch(
+        "src.llm.model_provider.torch.cuda.device_count", return_value=1
+    ):
         assert _resolve_device("auto") == "cuda"
 
 
-def test_model_provider_loads_tokenizer_and_model_lazily_and_caches():
-    fake_tokenizer = MagicMock()
-    fake_model = MagicMock()
-    fake_model.to.return_value = fake_model
-
-    with patch(
-        "src.llm.model_provider.AutoTokenizer.from_pretrained", return_value=fake_tokenizer
-    ) as mock_tok, patch(
-        "src.llm.model_provider.AutoModelForSeq2SeqLM.from_pretrained", return_value=fake_model
-    ) as mock_model:
-        provider = ModelProvider(model_name="google/flan-t5-small", device="cpu", max_new_tokens=32)
-
-        assert mock_tok.call_count == 0
-        assert mock_model.call_count == 0
-
-        provider.load_tokenizer()
-        provider.load_tokenizer()
-        provider.load_model()
-        provider.load_model()
-
-    mock_tok.assert_called_once_with("google/flan-t5-small")
-    mock_model.assert_called_once_with("google/flan-t5-small", low_cpu_mem_usage=False)
-    fake_model.to.assert_called_once_with("cpu")
-    fake_model.eval.assert_called_once()
-
-
-def test_model_provider_generate_uses_configured_model_name_no_hardcoding():
-    fake_tokenizer = MagicMock()
-    fake_inputs = MagicMock()
-    fake_inputs.to.return_value = fake_inputs
-    fake_tokenizer.return_value = fake_inputs
-    fake_tokenizer.decode.return_value = "  a real generated answer  "
-
-    fake_model = MagicMock()
-    fake_model.to.return_value = fake_model
-    fake_model.generate.return_value = [[1, 2, 3]]
-
-    with patch(
-        "src.llm.model_provider.AutoTokenizer.from_pretrained", return_value=fake_tokenizer
-    ), patch("src.llm.model_provider.AutoModelForSeq2SeqLM.from_pretrained", return_value=fake_model):
-        provider = ModelProvider(model_name="google/flan-t5-base", device="cpu", max_new_tokens=64)
-        answer = provider.generate("Question: what time do you open?\nAnswer:")
-
-    assert answer == "a real generated answer"
-    fake_model.generate.assert_called_once()
-    _, kwargs = fake_model.generate.call_args
-    assert kwargs["max_new_tokens"] == 64
-
-
-def test_get_model_provider_reads_model_name_from_settings_not_hardcoded():
-    get_model_provider.cache_clear()
-    with patch("src.llm.model_provider.settings") as fake_settings:
-        fake_settings.model_name = "google/flan-t5-base"
-        fake_settings.device = "cpu"
-        fake_settings.max_new_tokens = 128
-
-        provider = get_model_provider()
-
-    assert provider.model_name == "google/flan-t5-base"
-    assert provider.max_new_tokens == 128
-    get_model_provider.cache_clear()
-
-
-def test_model_provider_falls_back_to_cpu_when_mps_load_fails():
-    fake_model = MagicMock()
-    fake_model.to.side_effect = [RuntimeError("meta tensor"), fake_model]
-
-    with patch(
-        "src.llm.model_provider.AutoModelForSeq2SeqLM.from_pretrained", return_value=fake_model
-    ) as mock_model:
-        provider = ModelProvider(model_name="google/flan-t5-small", device="mps", max_new_tokens=32)
-        model = provider.load_model()
-
-    assert model is fake_model
-    assert fake_model.to.call_args_list == [(("mps",),), (("cpu",),)]
-    mock_model.assert_called_with("google/flan-t5-small", low_cpu_mem_usage=False)
-
-
-def test_model_provider_falls_back_to_cpu_when_mps_generation_fails():
-    fake_tokenizer = MagicMock()
-    fake_inputs = MagicMock()
-    fake_inputs.to.side_effect = lambda device: fake_inputs
-    fake_tokenizer.return_value = fake_inputs
-    fake_tokenizer.decode.return_value = "fallback answer"
-
-    fake_model = MagicMock()
-    fake_model.to.return_value = fake_model
-    fake_model.generate.side_effect = [RuntimeError("meta tensor"), [[1, 2, 3]]]
-
-    with patch(
-        "src.llm.model_provider.AutoTokenizer.from_pretrained", return_value=fake_tokenizer
+def test_resolve_device_auto_picks_cuda_device_with_most_free_memory():
+    # Three visible GPUs; index 1 has the most free memory, so it should be selected
+    # instead of always landing on cuda:0 (which may be busy on a shared server).
+    free_memory_by_index = {0: (2 * 1024**3, 16 * 1024**3), 1: (12 * 1024**3, 16 * 1024**3), 2: (4 * 1024**3, 16 * 1024**3)}
+    with patch("src.llm.model_provider.torch.cuda.is_available", return_value=True), patch(
+        "src.llm.model_provider.torch.cuda.device_count", return_value=3
     ), patch(
-        "src.llm.model_provider.AutoModelForSeq2SeqLM.from_pretrained", return_value=fake_model
+        "src.llm.model_provider.torch.cuda.mem_get_info", side_effect=lambda i: free_memory_by_index[i]
     ):
-        provider = ModelProvider(model_name="google/flan-t5-small", device="mps", max_new_tokens=32)
-        answer = provider.generate("Question: test?\nAnswer:")
+        assert _resolve_device("auto") == "cuda:1"
 
-    assert answer == "fallback answer"
-    assert provider._actual_device == "cpu"
+
+def test_resolve_device_auto_prefers_mps_over_cpu():
+    with patch("src.llm.model_provider.torch.cuda.is_available", return_value=False), patch(
+        "src.llm.model_provider.torch.backends.mps.is_available", return_value=True
+    ):
+        assert _resolve_device("auto") == "mps"
+
+
+def test_resolve_stopping_ids_wraps_single_int_from_generation_config():
+    with patch("src.llm.model_provider.transformers.GenerationConfig.from_pretrained") as mock_from_pretrained:
+        mock_from_pretrained.return_value = MagicMock(eos_token_id=151643)
+        assert _resolve_stopping_ids("some/repo") == [151643]
+
+
+def test_resolve_stopping_ids_passes_through_list_from_generation_config():
+    # Qwen2.5's generation_config.json declares multiple valid end-of-turn tokens as
+    # a list (e.g. <|im_end|> and <|endoftext|>) rather than a single int.
+    with patch("src.llm.model_provider.transformers.GenerationConfig.from_pretrained") as mock_from_pretrained:
+        mock_from_pretrained.return_value = MagicMock(eos_token_id=[151645, 151643])
+        assert _resolve_stopping_ids("some/repo") == [151645, 151643]
+
+
+def test_resolve_stopping_ids_falls_back_to_tokenizer_when_no_generation_config():
+    with patch(
+        "src.llm.model_provider.transformers.GenerationConfig.from_pretrained", side_effect=OSError
+    ), patch("src.llm.model_provider.transformers.AutoTokenizer.from_pretrained") as mock_tokenizer:
+        mock_tokenizer.return_value = MagicMock(eos_token_id=151643)
+        assert _resolve_stopping_ids("some/repo") == [151643]
+
+
+def test_resolve_stopping_ids_handles_missing_eos_token_everywhere():
+    with patch(
+        "src.llm.model_provider.transformers.GenerationConfig.from_pretrained"
+    ) as mock_from_pretrained, patch(
+        "src.llm.model_provider.transformers.AutoTokenizer.from_pretrained"
+    ) as mock_tokenizer:
+        mock_from_pretrained.return_value = MagicMock(eos_token_id=None)
+        mock_tokenizer.return_value = MagicMock(eos_token_id=None)
+        assert _resolve_stopping_ids("some/repo") == []

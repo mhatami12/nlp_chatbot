@@ -5,9 +5,14 @@ from src.ingestion.web_loader import SourceConfig
 
 
 class FakeCollection:
-    def __init__(self, n: int = 0, metadata: dict | None = None):
+    def __init__(self, n: int = 0, metadata: dict | None = None, chunks_by_url: dict | None = None):
         self._n = n
         self._metadata = metadata or {"chunk_strategy": ingestion.CHUNK_STRATEGY_VERSION}
+        # Maps a source URL to the list of metadata dicts "stored" for its chunks,
+        # so tests can simulate what a live collection.get(where={"url": ...}) would
+        # return for the category-drift check. Absent from this dict == no chunks
+        # for that URL yet, same as a real collection.get() finding nothing.
+        self._chunks_by_url = chunks_by_url or {}
 
     def count(self) -> int:
         return self._n
@@ -16,6 +21,10 @@ class FakeCollection:
         if self._n == 0:
             return {"metadatas": []}
         return {"metadatas": [self._metadata]}
+
+    def get(self, where=None, include=None):
+        url = (where or {}).get("url")
+        return {"metadatas": self._chunks_by_url.get(url, [])}
 
 
 def test_load_all_documents_uses_web_sources_when_available(tmp_path, monkeypatch):
@@ -110,6 +119,124 @@ def test_run_ingestion_end_to_end_with_real_chroma(tmp_path, monkeypatch):
     assert hits["metadatas"][0][0]["source"] == "faq.txt"
 
 
+def test_ingest_documents_adds_combined_fee_facts_chunk_when_both_pages_present(tmp_path):
+    from src.vectordb.chroma_client import get_embedding_function
+
+    import chromadb
+
+    client = chromadb.PersistentClient(path=str(tmp_path / "chroma_db"))
+    collection = client.get_or_create_collection(
+        name="test",
+        metadata={"hnsw:space": "cosine"},
+        embedding_function=get_embedding_function(),
+    )
+
+    documents = [
+        {
+            "id": "faq-page",
+            "source": "https://example.com/faq",
+            "url": "https://example.com/faq",
+            "category": "contact",
+            "text": (
+                "Is there an application fee?\n"
+                "No, Trier University does not ask for an application fee.\n"
+                "Only for the evaluation of international school and/or University degrees "
+                "Trier University asks for a\nevaluation fee\n."
+            ),
+        },
+        {
+            "id": "evaluation-fee-page",
+            "source": "https://example.com/evaluation-fee",
+            "url": "https://example.com/evaluation-fee",
+            "category": "tuition",
+            "text": (
+                "The University of Trier charges an evaluation fee of 70 Euro if the "
+                "admissions office has to evaluate international certificates and diplomas.\n\n"
+                "The evaluation fee is charged only once, even if you apply for more than "
+                "one programme."
+            ),
+        },
+    ]
+
+    chunk_count = ingestion.ingest_documents(collection, documents)
+    assert chunk_count > 0
+
+    all_chunks = collection.get(include=["documents", "metadatas"])
+    synthesized = [
+        (doc, meta)
+        for doc, meta in zip(all_chunks["documents"], all_chunks["metadatas"])
+        if meta.get("synthesized")
+    ]
+    # Exactly one synthesized chunk: the combined fee-facts chunk, not two separate ones.
+    assert len(synthesized) == 1
+    combined_text, combined_meta = synthesized[0]
+    assert "70 Euro" in combined_text
+    assert "does not charge a general application fee" in combined_text
+    assert combined_meta["url"] == "https://example.com/evaluation-fee"
+
+    non_synthesized = [meta for meta in all_chunks["metadatas"] if not meta.get("synthesized")]
+    assert len(non_synthesized) >= 1
+
+
+def test_ingest_documents_does_not_synthesize_fee_facts_when_only_one_page_present(tmp_path):
+    from src.vectordb.chroma_client import get_embedding_function
+
+    import chromadb
+
+    client = chromadb.PersistentClient(path=str(tmp_path / "chroma_db"))
+    collection = client.get_or_create_collection(
+        name="test",
+        metadata={"hnsw:space": "cosine"},
+        embedding_function=get_embedding_function(),
+    )
+
+    documents = [
+        {
+            "id": "evaluation-fee-page",
+            "source": "https://example.com/evaluation-fee",
+            "url": "https://example.com/evaluation-fee",
+            "category": "tuition",
+            "text": (
+                "The University of Trier charges an evaluation fee of 70 Euro if the "
+                "admissions office has to evaluate international certificates and diplomas."
+            ),
+        }
+    ]
+
+    ingestion.ingest_documents(collection, documents)
+
+    all_chunks = collection.get(include=["metadatas"])
+    assert all(not meta.get("synthesized") for meta in all_chunks["metadatas"])
+
+
+def test_ingest_documents_does_not_synthesize_fact_chunk_for_unrelated_page(tmp_path):
+    from src.vectordb.chroma_client import get_embedding_function
+
+    import chromadb
+
+    client = chromadb.PersistentClient(path=str(tmp_path / "chroma_db"))
+    collection = client.get_or_create_collection(
+        name="test",
+        metadata={"hnsw:space": "cosine"},
+        embedding_function=get_embedding_function(),
+    )
+
+    documents = [
+        {
+            "id": "unrelated-page",
+            "source": "https://example.com/programs",
+            "url": "https://example.com/programs",
+            "category": "programs",
+            "text": "This page describes the NLP master's program curriculum and modules.",
+        }
+    ]
+
+    ingestion.ingest_documents(collection, documents)
+
+    all_chunks = collection.get(include=["metadatas"])
+    assert all(not meta.get("synthesized") for meta in all_chunks["metadatas"])
+
+
 def test_needs_ingestion_true_when_collection_empty():
     assert ingestion.needs_ingestion(FakeCollection(n=0)) is True
 
@@ -155,3 +282,95 @@ def test_ensure_ingested_keeps_existing_collection_when_refresh_sources_unavaila
 
     mock_run.assert_called_once()
     assert result is None
+
+
+def _write_sources_yaml(tmp_path, entries: str):
+    sources_file = tmp_path / "sources.yaml"
+    sources_file.write_text(f"sources:\n{entries}")
+    return sources_file
+
+
+def test_needs_reingestion_for_category_drift_false_when_categories_match(tmp_path):
+    sources_file = _write_sources_yaml(
+        tmp_path,
+        "  - url: https://example.com/svp\n    category: programs\n",
+    )
+    collection = FakeCollection(
+        n=5, chunks_by_url={"https://example.com/svp": [{"category": "programs"}]}
+    )
+
+    assert ingestion._needs_reingestion_for_category_drift(collection, sources_file) is False
+
+
+def test_needs_reingestion_for_category_drift_true_when_categories_mismatch(tmp_path):
+    """Reproduces the live bug: data_sources.yaml declares "programs" for the NLP
+    study-plan PDF, but the collection has it stored as "requirements" from a stale
+    (or mis-detected) ingestion - this is exactly the drift that let the study-plan
+    PDF get silently dropped by CategoryFilterPostprocessor at query time."""
+    sources_file = _write_sources_yaml(
+        tmp_path,
+        "  - url: https://example.com/svp\n    category: programs\n",
+    )
+    collection = FakeCollection(
+        n=5, chunks_by_url={"https://example.com/svp": [{"category": "requirements"}]}
+    )
+
+    assert ingestion._needs_reingestion_for_category_drift(collection, sources_file) is True
+
+
+def test_needs_reingestion_for_category_drift_ignores_sources_without_declared_category(tmp_path):
+    sources_file = _write_sources_yaml(tmp_path, "  - https://example.com/no-category\n")
+    collection = FakeCollection(
+        n=5, chunks_by_url={"https://example.com/no-category": [{"category": "general"}]}
+    )
+
+    assert ingestion._needs_reingestion_for_category_drift(collection, sources_file) is False
+
+
+def test_needs_reingestion_for_category_drift_ignores_synthesized_chunks(tmp_path):
+    """A synthesized fact chunk (e.g. combined fee-facts) is deliberately tagged with
+    its own domain category regardless of the source page's declared category - that's
+    not drift, so it must not be counted as a mismatch."""
+    sources_file = _write_sources_yaml(
+        tmp_path,
+        "  - url: https://example.com/faq\n    category: contact\n",
+    )
+    collection = FakeCollection(
+        n=5,
+        chunks_by_url={
+            "https://example.com/faq": [
+                {"category": "contact"},
+                {"category": "tuition", "synthesized": True},
+            ]
+        },
+    )
+
+    assert ingestion._needs_reingestion_for_category_drift(collection, sources_file) is False
+
+
+def test_needs_reingestion_for_category_drift_false_when_source_not_yet_ingested(tmp_path):
+    sources_file = _write_sources_yaml(
+        tmp_path,
+        "  - url: https://example.com/not-ingested-yet\n    category: programs\n",
+    )
+    collection = FakeCollection(n=5, chunks_by_url={})
+
+    assert ingestion._needs_reingestion_for_category_drift(collection, sources_file) is False
+
+
+def test_ensure_ingested_rebuilds_on_category_drift(tmp_path, monkeypatch):
+    sources_file = _write_sources_yaml(
+        tmp_path,
+        "  - url: https://example.com/svp\n    category: programs\n",
+    )
+    monkeypatch.setattr(ingestion.settings, "data_sources_file", sources_file)
+
+    fake_result = ingestion.IngestionResult(documents=1, chunks=2)
+    collection = FakeCollection(
+        n=5, chunks_by_url={"https://example.com/svp": [{"category": "requirements"}]}
+    )
+    with patch("src.ingestion.ingestion.run_ingestion", return_value=fake_result) as mock_run:
+        result = ingestion.ensure_ingested(collection, tmp_path)
+
+    mock_run.assert_called_once_with(collection, tmp_path, allow_local_fallback=False)
+    assert result == fake_result

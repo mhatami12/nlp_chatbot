@@ -3,8 +3,8 @@
 A retrieval-augmented generation (RAG) chatbot API. It crawls the configured University of Trier
 pages into a local [ChromaDB](https://www.trychroma.com/) vector store, retrieves the most
 relevant chunks for a question, and generates an answer with a local
-[Hugging Face Transformers](https://huggingface.co/docs/transformers/en/model_doc/t5) T5 model
-(default: `google/flan-t5-large`).
+[Hugging Face Transformers](https://huggingface.co/docs/transformers/en/model_doc/qwen2) instruct
+causal LM (default: `Qwen/Qwen2.5-3B-Instruct`).
 
 ## Architecture
 
@@ -15,7 +15,7 @@ question --> /ask --> ensure_ingested() --> [stale/empty?] --> crawl + chunk + e
                                                           |
                                                 retrieve top-k chunks
                                                           |
-                                  build prompt --> ModelProvider (HF T5) --> answer
+                                  build prompt --> ModelProvider (HF Qwen2.5) --> answer
 ```
 
 There is no separate ingestion endpoint. Every `POST /ask` call first calls
@@ -28,9 +28,9 @@ There is no separate ingestion endpoint. Every `POST /ask` call first calls
 
 - **Vector store**: ChromaDB `PersistentClient`, stored on disk in `chroma_db/` (Chroma's built-in
   embedding function is used, no separate embedding model to manage).
-- **LLM**: a Hugging Face `AutoModelForSeq2SeqLM` (T5 family), loaded in-process via
-  `app/services/model_provider.py`. No external server or network call is required at inference
-  time — the model runs locally on CPU/GPU/MPS.
+- **LLM**: a Hugging Face `AutoModelForCausalLM` instruct model (Qwen2.5 family), loaded in-process
+  via `src/llm/model_provider.py`. No external server or network call is required at inference
+  time — the model runs locally on CPU/GPU/MPS, chosen automatically at startup.
 - **Web framework**: FastAPI, served by Uvicorn.
 - **UI**: a server-rendered page (`GET /`, Jinja2 template in `app/templates/index.html`) that
   calls the `/ask` JSON endpoint from the browser — no separate frontend build/framework, and no
@@ -120,15 +120,16 @@ All settings are environment variables prefixed with `CHATBOT_`, defined in `app
 | `CHATBOT_CHUNK_SIZE`        | `300`                     | Characters per chunk when splitting documents      |
 | `CHATBOT_CHUNK_OVERLAP`     | `50`                      | Character overlap between consecutive chunks       |
 | `CHATBOT_DEFAULT_K`         | `2`                       | Default number of chunks retrieved per question    |
-| `CHATBOT_MODEL_NAME`        | `google/flan-t5-large`    | Hugging Face model id, loaded via `AutoModelForSeq2SeqLM` |
-| `CHATBOT_DEVICE`            | `auto`                    | `auto` (picks cuda/mps/cpu), or an explicit `torch` device string |
-| `CHATBOT_MAX_NEW_TOKENS`    | `256`                     | Max tokens generated per answer                    |
+| `CHATBOT_HF_MODEL_REPO`     | `Qwen/Qwen2.5-3B-Instruct`| Hugging Face model id, loaded via `AutoModelForCausalLM` |
+| `CHATBOT_DEVICE`            | `auto`                    | `auto` (picks the least-busy CUDA GPU, then MPS, then CPU), or an explicit `torch` device string |
+| `CHATBOT_MAX_NEW_TOKENS`    | `512`                     | Max tokens generated per answer                    |
+| `CHATBOT_REPETITION_PENALTY`| `1.15`                    | Repetition penalty applied during generation       |
+| `CHATBOT_GENERATION_TIMEOUT_S` | `90.0`                 | Soft generation time cap (seconds) so a stuck request can't hang forever |
 
-Example: switch to a smaller/larger model without editing code:
+Example: switch to a different instruct model without editing code:
 
 ```bash
-CHATBOT_MODEL_NAME=google/flan-t5-small uvicorn main:app --reload
-CHATBOT_MODEL_NAME=google/flan-t5-base uvicorn main:app --reload
+CHATBOT_HF_MODEL_REPO=Qwen/Qwen2.5-7B-Instruct uvicorn main:app --reload
 ```
 
 ## Performance notes

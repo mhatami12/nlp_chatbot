@@ -5,7 +5,7 @@ from src.config import settings
 
 class AskRequest(BaseModel):
     query: str = Field(..., min_length=1)
-    k: int = Field(default=settings.default_k, ge=1, le=20)
+    k: int = Field(default_factory=lambda: settings.default_k, ge=1, le=20)
     use_category_filter: bool = Field(default=True, description="Use category-aware retrieval")
 
 

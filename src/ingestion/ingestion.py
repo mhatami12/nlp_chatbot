@@ -4,8 +4,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from src.chunking.chunking import chunk_text
+from src.chunking.chunking import (
+    chunk_text,
+    extract_audience_specific_notes,
+    extract_english_proficiency_facts,
+    extract_fee_facts,
+    extract_module_list_facts,
+    extract_program_duration_facts,
+    find_evaluation_fee_source,
+    find_program_duration_source,
+)
 from src.config import settings
+from src.retrieval.corpus_frequency import invalidate_cache as invalidate_corpus_frequency_cache
+
+# Extractors that scan a single document's raw text for a specific fact pattern and
+# synthesize one dense, self-contained chunk. Each fails closed (returns None) when
+# its expected pattern isn't found, so most documents are unaffected.
+# extract_fee_facts is handled separately (see ingest_documents) since it scans
+# across all documents rather than one page at a time.
+PER_DOCUMENT_FACT_EXTRACTORS = [extract_english_proficiency_facts, extract_module_list_facts]
 
 if TYPE_CHECKING:
     import chromadb
@@ -13,7 +30,7 @@ from src.ingestion.web_loader import CrawlConfig, crawl_web_documents, load_sour
 
 logger = logging.getLogger(__name__)
 
-CHUNK_STRATEGY_VERSION = "paragraph_v3"
+CHUNK_STRATEGY_VERSION = "paragraph_v9"
 
 
 @dataclass
@@ -99,6 +116,59 @@ def _needs_reingestion_for_chunk_strategy(collection: "chromadb.Collection") -> 
         return False
 
 
+def _declared_source_categories(data_sources_file: Path) -> dict[str, str]:
+    """Maps each data_sources.yaml source URL to its explicitly declared category.
+
+    Sources without an explicit category (plain URL strings, or a mapping entry
+    with no `category:` key) are excluded - there's no declared value to compare
+    the live collection against for those, so they can never register as "drift".
+    """
+    return {
+        source.url: source.category
+        for source in load_source_urls(data_sources_file)
+        if source.category
+    }
+
+
+def _needs_reingestion_for_category_drift(
+    collection: "chromadb.Collection", data_sources_file: Path
+) -> bool:
+    """Detects a source whose data_sources.yaml-declared category no longer matches
+    what's actually stored on that source's chunks in the live collection - e.g. the
+    collection was built by an older crawl that mis-detected a category before a
+    detection-logic fix landed, or an operator changed a source's declared category
+    in data_sources.yaml without forcing a re-ingestion. Synthesized fact chunks
+    (see PER_DOCUMENT_FACT_EXTRACTORS / combined_fee_facts in ingest_documents) are
+    excluded from the comparison: their category is deliberately hardcoded to the
+    fact's own domain (e.g. a fee fact chunk tagged "tuition") independent of the
+    source page's general declared category, so treating that as drift would be a
+    false positive.
+    """
+    declared_categories = _declared_source_categories(data_sources_file)
+    if not declared_categories:
+        return False
+
+    for url, declared_category in declared_categories.items():
+        try:
+            result = collection.get(where={"url": url}, include=["metadatas"])
+        except Exception as exc:
+            logger.warning("Could not check category drift for %s; skipping: %s", url, exc)
+            continue
+        stored_categories = {
+            metadata.get("category")
+            for metadata in (result.get("metadatas") or [])
+            if not (metadata or {}).get("synthesized")
+        }
+        if stored_categories and stored_categories != {declared_category}:
+            logger.info(
+                "Category drift detected for %s: data_sources.yaml declares %r, "
+                "collection has %s",
+                url, declared_category, stored_categories,
+            )
+            return True
+    return False
+
+
 def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -> int:
     """Chunks, embeds, and upserts documents in batches. Returns chunk count.
 
@@ -108,9 +178,50 @@ def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -
     Also stores category metadata for improved retrieval filtering.
     """
     ids, texts, metadatas = [], [], []
+
+    combined_fee_facts = extract_fee_facts(documents)
+    if combined_fee_facts:
+        source_doc = find_evaluation_fee_source(documents) or {}
+        logger.info("Synthesized combined fee-facts chunk from %d document(s)", len(documents))
+        ids.append("fee_facts_combined_chunk0")
+        texts.append(combined_fee_facts)
+        metadatas.append({
+            "source": source_doc.get("source", "synthesized:fee-facts"),
+            "category": "tuition",
+            "url": source_doc.get("url", ""),
+            "chunk_strategy": CHUNK_STRATEGY_VERSION,
+            "synthesized": True,
+        })
+
+    combined_duration_facts = extract_program_duration_facts(documents)
+    if combined_duration_facts:
+        duration_source_doc = find_program_duration_source(documents) or {}
+        logger.info("Synthesized combined program-duration chunk from %d document(s)", len(documents))
+        ids.append("program_duration_facts_combined_chunk0")
+        texts.append(combined_duration_facts)
+        metadatas.append({
+            "source": duration_source_doc.get("source", "synthesized:program-duration"),
+            "category": "programs",
+            "url": duration_source_doc.get("url", ""),
+            "chunk_strategy": CHUNK_STRATEGY_VERSION,
+            "synthesized": True,
+        })
+
     for doc in documents:
-        doc_chunks = chunk_text(doc["text"])
-        logger.info("Chunked %s into %d chunk(s) [category: %s]", 
+        cleaned_text, audience_notes = extract_audience_specific_notes(doc["text"])
+        doc_chunks = chunk_text(cleaned_text)
+        synthesized_facts = [
+            fact for fact in (extractor(doc["text"]) for extractor in PER_DOCUMENT_FACT_EXTRACTORS) if fact
+        ]
+        if synthesized_facts:
+            logger.info("Synthesized %d fact chunk(s) for %s", len(synthesized_facts), doc["source"])
+        if audience_notes:
+            logger.info(
+                "Extracted %d audience-specific note(s) for %s: %s",
+                len(audience_notes), doc["source"], [n["audience"] for n in audience_notes],
+            )
+        doc_chunks = doc_chunks + synthesized_facts
+        logger.info("Chunked %s into %d chunk(s) [category: %s]",
                     doc["source"], len(doc_chunks), doc.get("category", "general"))
         for i, chunk in enumerate(doc_chunks):
             ids.append(f"{doc['id']}_chunk{i}")
@@ -120,6 +231,18 @@ def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -
                 "category": doc.get("category", "general"),
                 "url": doc.get("url", doc["source"]),
                 "chunk_strategy": CHUNK_STRATEGY_VERSION,
+                "synthesized": chunk in synthesized_facts,
+            })
+        for i, note in enumerate(audience_notes):
+            ids.append(f"{doc['id']}_audience_{note['audience']}_{i}")
+            texts.append(note["text"])
+            metadatas.append({
+                "source": doc["source"],
+                "category": doc.get("category", "general"),
+                "url": doc.get("url", doc["source"]),
+                "chunk_strategy": CHUNK_STRATEGY_VERSION,
+                "synthesized": False,
+                "audience": note["audience"],
             })
 
     if not ids:
@@ -163,6 +286,7 @@ def run_ingestion(
     documents = load_all_documents(data_dir, allow_local_fallback=allow_local_fallback)
     _clear_collection(collection)
     chunks_stored = ingest_documents(collection, documents)
+    invalidate_corpus_frequency_cache()
     logger.info(
         "Ingestion run complete: %d document(s), %d chunk(s)",
         len(documents),
@@ -187,6 +311,16 @@ def ensure_ingested(collection: "chromadb.Collection", data_dir: Path) -> Ingest
             logger.info(
                 "Detected legacy chunk strategy in collection; rebuilding knowledge base with %s",
                 CHUNK_STRATEGY_VERSION,
+            )
+            try:
+                return run_ingestion(collection, data_dir, allow_local_fallback=False)
+            except RemoteSourcesUnavailableError as exc:
+                logger.warning("Skipping refresh: %s", exc)
+                return None
+        if _needs_reingestion_for_category_drift(collection, settings.data_sources_file):
+            logger.info(
+                "Detected category drift between data_sources.yaml and the live collection; "
+                "rebuilding knowledge base to resync categories"
             )
             try:
                 return run_ingestion(collection, data_dir, allow_local_fallback=False)

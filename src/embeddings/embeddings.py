@@ -1,8 +1,38 @@
+"""bge-m3 embedding setup, for two distinct consumers with two distinct
+interfaces: get_embedding_function() provides Chroma's embedding-function
+protocol, used at ingestion time to embed and write documents (see
+src/vectordb/chroma_client.py::get_collection). configure_llamaindex_embed_model()
+/ warm_up_embed_model() provide LlamaIndex's BaseEmbedding interface
+(Settings.embed_model), used at query time by src/retrieval/retrieval.py's
+retrieval pipeline. Same underlying model, different interfaces, different
+consumers - neither can substitute for the other.
+"""
 from functools import lru_cache
 
-from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
+from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
+from llama_index.core import Settings
+from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+
+from src.config import settings
+from src.llm.model_provider import _resolve_device
 
 
 @lru_cache
-def get_embedding_function() -> DefaultEmbeddingFunction:
-    return DefaultEmbeddingFunction()
+def get_embedding_function() -> SentenceTransformerEmbeddingFunction:
+    return SentenceTransformerEmbeddingFunction(
+        model_name="BAAI/bge-m3",
+        device=_resolve_device(settings.device),
+        normalize_embeddings=True,
+    )
+
+
+def configure_llamaindex_embed_model(device: str) -> None:
+    """Configures Settings.embed_model with bge-m3 on the given device."""
+    Settings.embed_model = HuggingFaceEmbedding(model_name="BAAI/bge-m3", device=device)
+
+
+def warm_up_embed_model() -> None:
+    """Runs a tiny dummy embedding so hardware kernel compilation happens at
+    startup, not on the first real request.
+    """
+    Settings.embed_model.get_query_embedding("Say OK.")

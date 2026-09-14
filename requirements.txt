@@ -9,9 +9,11 @@ bcrypt==5.0.0
 beautifulsoup4==4.14.3
 build==1.5.0
 certifi==2026.6.17
+cffi==2.1.1
 charset-normalizer==3.4.7
 chromadb==1.5.9
 click==8.4.2
+cryptography==50.0.1
 durationpy==0.10
 fastapi==0.139.0
 filelock==3.29.5
@@ -32,6 +34,12 @@ Jinja2==3.1.6
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
 kubernetes==36.0.2
+llama-index-core==0.14.24
+llama-index-embeddings-huggingface==0.8.0
+llama-index-instrumentation==0.6.0
+llama-index-llms-huggingface==0.8.0
+llama-index-vector-stores-chroma==0.6.0
+llama-index-workflows==2.23.3
 markdown-it-py==4.2.0
 MarkupSafe==3.0.3
 mdurl==0.1.2
@@ -51,6 +59,9 @@ opentelemetry-semantic-conventions==0.64b0
 orjson==3.11.9
 overrides==7.7.0
 packaging==26.2
+pdfminer.six==20260107
+pdfplumber==0.11.10
+pillow==12.3.0
 propcache==0.5.2
 protobuf==7.35.1
 pybase64==1.4.3
@@ -58,8 +69,8 @@ pydantic==2.13.4
 pydantic-settings==2.14.2
 pydantic_core==2.46.4
 Pygments==2.20.0
-pymupdf==1.28.0
 PyPika==0.51.1
+pypdfium2==5.13.0
 pyproject_hooks==1.2.0
 pytest==9.1.1
 python-dateutil==2.9.0.post0
@@ -72,8 +83,10 @@ requests-oauthlib==2.0.0
 rich==15.0.0
 rpds-py==2026.6.3
 safetensors==0.8.0
+sentence-transformers==6.0.0
 sentencepiece==0.2.1
 setuptools==83.0.0
+spacy==3.8.0
 shellingham==1.5.4
 six==1.17.0
 soupsieve==2.8.4
@@ -94,3 +107,6 @@ watchfiles==1.2.0
 websocket-client==1.9.0
 websockets==16.0
 yarl==1.24.2
+
+spacy
+spacy

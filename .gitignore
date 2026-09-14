@@ -21,3 +21,9 @@ logs/
 
 .env
 .idea/
+
+eval_data/
+
+.serena/
+
+Library/

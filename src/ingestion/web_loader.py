@@ -14,6 +14,17 @@ logger = logging.getLogger(__name__)
 
 _SKIPPED_LINK_SCHEMES = ("mailto:", "tel:", "javascript:")
 
+# Anchor text that carries no meaning on its own once the href is stripped out during
+# plain-text extraction (e.g. "Weitere Infos finden Sie hier." -> "...hier." with the
+# destination gone). Left unresolved, generation models have been observed to invent a
+# fake placeholder URL to fill the gap. Match by the ENTIRE stripped anchor text so
+# descriptive link text like "Admissions Office" or "PORTA" is left untouched.
+_GENERIC_LINK_TEXT_PATTERN = re.compile(
+    r"^(here|click here|hier|mehr|mehr erfahren|more|more info(rmation)?|"
+    r"weitere info(s|rmationen)?|details?|link)$",
+    re.IGNORECASE,
+)
+
 # Category mapping: URL patterns to categories
 CATEGORY_PATTERNS = {
     "admission": r"(application|admission|enroll|apply)",
@@ -99,19 +110,103 @@ def _slugify(url: str) -> str:
     return slug or url
 
 
-def _extract_text_from_html(content: bytes) -> str:
+def _extract_text_from_html(content: bytes, base_url: str) -> str:
     soup = BeautifulSoup(content, "html.parser")
     for tag in soup(["script", "style", "nav", "footer", "header"]):
         tag.decompose()
+
+    for anchor in soup.find_all("a", href=True):
+        link_text = anchor.get_text(strip=True)
+        if not _GENERIC_LINK_TEXT_PATTERN.match(link_text):
+            continue
+        href = anchor["href"].strip()
+        if not href or href.startswith("#") or href.startswith(_SKIPPED_LINK_SCHEMES):
+            continue
+        absolute_url = urljoin(base_url, href)
+        anchor.clear()
+        anchor.append(f"{link_text} ({absolute_url})")
+
     lines = (line.strip() for line in soup.get_text(separator="\n").splitlines())
     return "\n".join(line for line in lines if line)
 
 
-def _extract_text_from_pdf(content: bytes) -> str:
-    import fitz  # PyMuPDF
+def _table_row_to_text(header: list[str], row: list[str]) -> str | None:
+    """Formats one extracted table row as "Row: ColumnA=X, ColumnB=Y", skipping
+    empty cells so ragged/merged-cell rows don't produce dangling "Col=" pairs.
+    Collapses each cell's internal line wraps to spaces so one table row stays one
+    printed line, instead of a wrapped multi-line cell (e.g. a long module name)
+    splitting the row across several lines."""
+    if not any(cell for cell in row):
+        return None
+    pairs = ", ".join(
+        f"{col}={' '.join(val.split())}" for col, val in zip(header, row) if col and val
+    )
+    return f"Row: {pairs}" if pairs else None
 
-    with fitz.open(stream=content, filetype="pdf") as doc:
-        return "\n".join(page.get_text() for page in doc).strip()
+
+_MIN_TABLE_COLUMNS = 2
+
+
+def _extract_text_from_pdf(content: bytes) -> str:
+    """Extracts PDF text page by page, keeping table cells in clean row-by-row form
+    instead of the flattened, column-order-scrambled fragments plain text extraction
+    produces for multi-column tables (e.g. the FPO module table's Nr/Modulname/Sem/
+    LP/SWS columns interleaving unpredictably once flattened to one value per line).
+
+    Uses find_tables() rather than extract_tables() directly because it also exposes
+    each table's bounding box, which is used to exclude table characters from the
+    narrative-text pass below - otherwise the same cell text would appear twice, once
+    scrambled (from plain extraction) and once clean (from the table rows).
+
+    Detected tables are gated on having >=2 columns before being trusted. Confirmed by
+    inspection (see investigation) that these source PDFs have no real ruling lines -
+    what find_tables()'s default "lines" strategy latches onto is a per-line
+    background-fill rectangle present on every line of the document, prose and real
+    tables alike, which makes it hallucinate a single-column "table" out of every
+    wrapped sentence. Every genuine table in both PDFs checked has >=2 columns; every
+    false positive has exactly 1 - so this fails closed onto plain narrative text
+    (which was already correct for that content) rather than emitting a scrambled or
+    fabricated row.
+    """
+    import pdfplumber
+    from io import BytesIO
+
+    page_texts: list[str] = []
+    with pdfplumber.open(BytesIO(content)) as pdf:
+        for page in pdf.pages:
+            all_tables = page.find_tables()
+            tables = [t for t in all_tables if max((len(r) for r in t.extract()), default=0) >= _MIN_TABLE_COLUMNS]
+            table_bboxes = [t.bbox for t in tables]
+
+            def _outside_tables(obj: dict, bboxes: list = table_bboxes) -> bool:
+                return not any(
+                    bbox[0] <= obj["x0"] and obj["x1"] <= bbox[2]
+                    and bbox[1] <= obj["top"] and obj["bottom"] <= bbox[3]
+                    for bbox in bboxes
+                )
+
+            narrative_text = (page.filter(_outside_tables).extract_text() or "").strip()
+
+            table_blocks: list[str] = []
+            for table in tables:
+                rows = table.extract()
+                if not rows:
+                    continue
+                header = [(cell or "").strip() for cell in rows[0]]
+                for raw_row in rows[1:]:
+                    row_text = _table_row_to_text(header, [(cell or "").strip() for cell in raw_row])
+                    if row_text:
+                        table_blocks.append(row_text)
+
+            # Joined with blank lines (not single "\n") so chunk_text()'s paragraph
+            # splitter treats the narrative block and each table row as separate
+            # paragraphs, instead of gluing them into one blob that gets fragmented
+            # on arbitrary sentence/size boundaries and buries the row data.
+            page_parts = [part for part in (narrative_text, "\n\n".join(table_blocks)) if part]
+            if page_parts:
+                page_texts.append("\n\n".join(page_parts))
+
+    return "\n\n".join(page_texts).strip()
 
 
 def _fetch_url(url: str) -> requests.Response | None:
@@ -137,7 +232,7 @@ def _parse_response(
         if is_pdf:
             text = _extract_text_from_pdf(response.content)
         else:
-            text = _extract_text_from_html(response.content)
+            text = _extract_text_from_html(response.content, url)
     except Exception as exc:
         logger.warning("Failed to parse %s: %s", url, exc)
         return None
@@ -187,21 +282,31 @@ def _score_category_matches(text: str) -> dict[str, int]:
 
 def _detect_category(url: str, content: str = "", category_hint: str | None = None) -> str:
     """Detects document category from URL and content.
-    
+
+    category_hint is only ever passed for a data_sources.yaml-configured seed URL
+    (see crawl_web_documents) - pages discovered by following links get hint=None,
+    so they always fall through to the heuristic below. A seed's declared category
+    is human-curated and authoritative, so it's returned as-is rather than blended
+    into the content/URL keyword scoring as a mere nudge: a content-heavy page can
+    otherwise out-score an explicit hint by sheer keyword repetition (confirmed:
+    the NLP study-plan PDF's per-semester module table repeats "English"/"Language"
+    once per row, scoring "requirements" far above the declared "programs" category
+    even with a +2 hint bonus).
+
     Returns the category name (e.g., 'admission', 'programs') or 'general' if no match found.
     """
+    if category_hint:
+        return category_hint
+
     combined_scores = _score_category_matches(url)
     if content:
         content_scores = _score_category_matches(content[:1200])
         for category, score in content_scores.items():
             combined_scores[category] += score * 2
 
-    if category_hint in combined_scores:
-        combined_scores[category_hint] += 2
-
     best_category = max(combined_scores, key=combined_scores.get)
     if combined_scores[best_category] <= 0:
-        return category_hint or "general"
+        return "general"
 
     logger.debug("Detected category '%s' for %s with score %s", best_category, url, combined_scores[best_category])
     return best_category
@@ -337,11 +442,18 @@ def crawl_web_documents(seed_urls: list[str | SourceConfig], config: CrawlConfig
             for link in links:
                 link = _normalize_url(link)
                 if link not in visited and _is_allowed_domain(link, config.allowed_domains):
+                    # Only the explicitly configured seeds (data_sources.yaml) carry a
+                    # trustworthy category. Pages discovered by following links inherit
+                    # nothing: letting a hint cascade through the crawl is how an
+                    # unrelated department's page (near-zero category signal of its own)
+                    # ended up mislabeled "admission" and passed the retrieval filter -
+                    # see fachbereich-v/zfje. Their category must come from their own
+                    # URL/content, defaulting to "general" absent any real signal.
                     next_frontier.setdefault(
                         link,
                         CrawlTarget(
                             url=link,
-                            category_hint=(doc or {}).get("category") if doc else target.category_hint,
+                            category_hint=None,
                             seed_url=target.seed_url or target.url,
                         ),
                     )

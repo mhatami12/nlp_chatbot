@@ -12,23 +12,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.vectordb.chroma_client import get_collection
 from src.ingestion.ingestion import ensure_ingested
 from src.config import settings
+from src.embeddings.embeddings import configure_llamaindex_embed_model
+from src.llm.model_provider import _resolve_device, configure_llamaindex_llm
 from src.retrieval.retrieval import answer_question
 
 # Get question from command line or use default
 question = sys.argv[1] if len(sys.argv) > 1 else "What are the English proficiency requirements?"
 k = int(sys.argv[2]) if len(sys.argv) > 2 else 3
-use_filter = sys.argv[3].lower() != 'false' if len(sys.argv) > 3 else True
 
 print(f"\n{'='*100}")
 print(f"QUESTION: {question}")
 print(f"{'='*100}")
-print(f"Retrieving {k} sources | Category filtering: {use_filter}\n")
+print(f"Retrieving {k} sources\n")
 
 collection = get_collection()
 ensure_ingested(collection, settings.data_dir)
 
+device = _resolve_device(settings.device)
+configure_llamaindex_embed_model(device)
+configure_llamaindex_llm(device)
+
 # Get answer
-result = answer_question(collection, question, k, use_filter)
+result = answer_question(collection, question, k)
 
 print(f"✅ ANSWER:")
 print(f"{'-'*100}")

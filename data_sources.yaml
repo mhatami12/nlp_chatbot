@@ -2,9 +2,6 @@ sources:
   - url: https://www.uni-trier.de/en/studies/application-admission/application-english-taught-master-programmes
     category: admission
     label: English-taught master's application
-  - url: https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/ORDNUNGEN/PruefungsO/2-MA/FPO_MA/FPO_MA_NatLangProcessing/FPO_MA_NatLanguageProcessing_1F/FPO_MA_NatLanguageProcessing_1F_2026-02-24.pdf
-    category: programs
-    label: NLP master's examination regulations
   - url: https://www.uni-trier.de/en/studies/application-admission/application-english-taught-master-programmes/proof-of-english-language-proficiency
     category: requirements
     label: English proficiency proof
