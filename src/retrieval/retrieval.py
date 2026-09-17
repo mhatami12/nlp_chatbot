@@ -120,41 +120,64 @@ def _is_too_common(candidate: str, collection: "chromadb.Collection") -> bool:
 
 
 def _extract_keywords(
-    question: str, max_keywords: int = 6, collection: "chromadb.Collection | None" = None
+    question: str,
+    max_keywords: int = 6,
+    collection: "chromadb.Collection | None" = None,
 ) -> list[str]:
     doc = nlp(question)
 
-    keywords = []
+    keywords: list[str] = []
 
-    # GPE (country/geopolitical) entities usually describe the *user's* personal
-    # circumstances (their home country) rather than a topic the knowledge base is
-    # organized around (admission/fees/programs, not applicant nationality) -
-    # including one as a $contains keyword pulls in chunks that merely happen to
-    # mention that country, unrelated to what's actually being asked. Tracked as
-    # per-token text (not per-entity-string) because a GPE token is usually also
-    # tagged PROPN and would otherwise leak back in through the POS-tag pass below
-    # - and a multi-word GPE like "New Zealand" tokenizes into two separate PROPN
-    # tokens, so a whole-entity-string exclusion wouldn't catch them individually
-    # anyway. Other entity types (ORG, NORP, LANGUAGE, ...) are left alone: they've
-    # been observed to be genuinely topical for this KB (e.g. "ECTS", "German").
     excluded_gpe_token_texts = {
-        token.text.lower().strip() for ent in doc.ents if ent.label_ == "GPE" for token in ent
+        token.text.lower().strip()
+        for ent in doc.ents
+        if ent.label_ == "GPE"
+        for token in ent
     }
 
     # 1. Named Entities (non-GPE)
     for ent in doc.ents:
-        text = ent.text.lower().strip()
-
         if ent.label_ == "GPE":
             continue
+
+        text = ent.text.lower().strip()
+
         if len(text) > 2 and text not in _KEYWORD_STOPWORDS:
             keywords.append(text)
 
-    # 2. Important POS tags. NOUN/PROPN only - ADJ dropped: adjectives ("whole",
-    # "many", "total", "various", "additional") are frequently generic filler
-    # rather than a discriminative search term, the same low-information-word
-    # problem the RRF fusion weighting already accounts for on the retrieval side.
-    important_pos = {"NOUN", "PROPN"}
+    # 2. Important POS tags
+    #
+    # Include VERB as well as NOUN/PROPN because action-oriented questions
+    # such as "How can I apply?" may contain no useful noun.
+    important_pos = {"NOUN", "PROPN", "VERB"}
+
+    # Generic verbs are usually poor lexical discriminators.
+    generic_verbs = {
+        "be",
+        "have",
+        "do",
+        "get",
+        "make",
+        "go",
+        "come",
+        "know",
+        "want",
+        "need",
+        "like",
+        "think",
+        "see",
+        "look",
+        "find",
+        "tell",
+        "give",
+        "take",
+        "let",
+        "ask",
+        "say",
+        "mean",
+        "show",
+        "use",
+    }
 
     for token in doc:
         word = token.text.lower().strip()
@@ -166,26 +189,38 @@ def _extract_keywords(
             and word not in excluded_gpe_token_texts
             and word.isalpha()
         ):
+            if token.pos_ == "VERB" and word in generic_verbs:
+                continue
+
             keywords.append(word)
 
     # 3. Remove duplicates while preserving order
-    unique_keywords = []
+    unique_keywords: list[str] = []
+    seen: set[str] = set()
 
     for keyword in keywords:
-        if keyword not in unique_keywords:
+        if keyword not in seen:
+            seen.add(keyword)
             unique_keywords.append(keyword)
 
-    # 4. Corpus-wide document-frequency filter. A word that shows up in a large
-    # fraction of chunks regardless of topic is a poor $contains discriminator no
-    # matter its POS tag or entity type - this replaces hand-maintaining a growing
-    # stopword list with a threshold computed from the actual corpus (see
-    # _MAX_KEYWORD_DOCUMENT_FREQUENCY above). Applied before truncating to
-    # max_keywords so a generic word doesn't occupy a slot a real discriminator
-    # could have used. Skipped (no-op) when no collection is supplied, e.g. ad-hoc
-    # calls that only want the raw spaCy-based candidates.
-    if collection is not None:
-        unique_keywords = [kw for kw in unique_keywords if not _is_too_common(kw, collection)]
+    # Keep a copy before corpus-frequency filtering so that an aggressive
+    # frequency filter cannot make the keyword retriever completely empty.
+    pre_frequency_filter_keywords = unique_keywords.copy()
 
+    # 4. Corpus-wide document-frequency filter
+    if collection is not None and unique_keywords:
+        unique_keywords = [
+            keyword
+            for keyword in unique_keywords
+            if not _is_too_common(keyword, collection)
+        ]
+
+        # Fallback: preserve the extracted keywords if the corpus-wide
+        # filter removes everything.
+        if not unique_keywords:
+            unique_keywords = pre_frequency_filter_keywords
+
+    # 5. Limit number of keywords
     return unique_keywords[:max_keywords]
 
 
