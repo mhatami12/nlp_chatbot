@@ -21,7 +21,7 @@ sources:
     category: requirements
     label: Examination information
   - url: https://www.uni-trier.de/en/studies/application-admission/faq
-    category: contact
+    category: admission
     label: Admission FAQ
   - url: https://www.uni-trier.de/en/university/directions-contact/contact
     category: contact
