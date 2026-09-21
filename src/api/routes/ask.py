@@ -21,6 +21,14 @@ AMOUNT_VALUE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+MANUAL_QA_URL_PREFIX = "manual-qa:"
+MARKDOWN_LINK_PATTERN = re.compile(r"\[[^\]]+\]\((https?://[^\s)]+)\)")
+
+
+def _extract_markdown_link_url(text: str) -> str | None:
+    match = MARKDOWN_LINK_PATTERN.search(text or "")
+    return match.group(1) if match else None
+
 
 def _score_primary_source_candidate(source, categories_used: list[str], question: str) -> tuple[int, int, int, float]:
     text = source.text or ""
@@ -34,7 +42,12 @@ def _score_primary_source_candidate(source, categories_used: list[str], question
         text_amount_match,
         amount_match,
         category_match,
-        -float(source.distance),
+        # source.distance holds the CrossEncoder relevance score by the time it
+        # reaches this response layer (see _node_to_source_hit in retrieval.py) -
+        # higher is better, not a true distance, so this must NOT be negated. A
+        # negated tiebreak here previously caused the lowest-scored (worst) match
+        # to win ties over the actual rank-#1 reranked chunk.
+        float(source.distance),
     )
 
 
@@ -57,6 +70,17 @@ def _select_primary_source(result, question: str) -> PrimarySource | None:
         return None
 
     source_url = best_source.url or best_source.source
+    if source_url.startswith(MANUAL_QA_URL_PREFIX):
+        # manual-qa:<id> is an internal placeholder (see §12 / ingest_manual_qa.py) -
+        # it must stay that way in ChromaDB and in result.sources so drift-detection
+        # exclusion keeps working, but the user-facing response can surface a real
+        # URL when the generated answer happens to have quoted one verbatim from the
+        # source chunk (most manual-QA entries don't embed one, so this is a
+        # best-effort upgrade, not a requirement).
+        embedded_url = _extract_markdown_link_url(result.answer)
+        if embedded_url:
+            source_url = embedded_url
+
     return PrimarySource(
         title=best_source.source or source_url,
         url=source_url,
