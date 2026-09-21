@@ -347,6 +347,65 @@ def _strip_fabricated_ects_conversion(answer: str) -> str:
     return " ".join(kept)
 
 
+_FALSE_ACKNOWLEDGMENT_PATTERN = re.compile(
+    r"\bthank you\b[^.?!]{0,80}"
+    r"\b(?:for\s+(?:providing|sharing|including)|for\s+your)\b[^.?!]{0,80}"
+    r"\b(?:application\s+id|date\s+of\s+birth|matriculation\s+number|"
+    r"registration\s+number|student\s+id(?:\s+number)?|id\s+number)\b",
+    re.IGNORECASE,
+)
+_ID_LIKE_NUMBER_PATTERN = re.compile(r"\d{4,}")
+_DATE_LIKE_PATTERN = re.compile(
+    r"\b\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}\b|"
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}"
+    r"(?:st|nd|rd|th)?,?\s*\d{0,4}\b",
+    re.IGNORECASE,
+)
+
+
+def _sentence_falsely_acknowledges_user_detail(sentence: str, question: str) -> bool:
+    if not _FALSE_ACKNOWLEDGMENT_PATTERN.search(sentence):
+        return False
+    return not (_ID_LIKE_NUMBER_PATTERN.search(question) or _DATE_LIKE_PATTERN.search(question))
+
+
+def _strip_false_acknowledgment_of_user_details(answer: str, question: str) -> str:
+    """Removes any sentence that thanks the user for "providing" identifying details
+    (application ID, date of birth, matriculation/registration number, ...) that the
+    user never actually supplied - confirmed (see investigation) as a reproducible
+    fabrication where the model misreads a retrieved chunk's INSTRUCTION ("include your
+    application ID and date of birth when contacting the Admissions Office") as if it
+    were an acknowledgment that the user already provided those details, even though
+    the office chunk is itself telling the *reader* what to include, not confirming
+    receipt of anything. A system-prompt instruction not to do this was added
+    alongside this check, but per the project's existing pattern
+    (_strip_fabricated_ects_conversion, _strip_fabricated_amounts) prompt-only fixes
+    for this class of model behavior have not proven reliable, so this deterministic
+    backstop is the one actually relied upon.
+
+    Only strips sentences matching the "thank you ... for providing/your ... <detail>"
+    acknowledgment shape and only when no ID-like number or date appears anywhere in
+    the user's own question - a correctly-phrased instructional sentence elsewhere in
+    the same answer (e.g. "you should include your application ID ... when contacting
+    them") doesn't match the acknowledgment shape and is left untouched.
+
+    Fails safe: if every sentence would be removed, returns the answer unchanged rather
+    than returning an empty string.
+    """
+    sentences = re.split(r"(?<=[.!?])\s+", answer.strip())
+    kept = []
+    for sentence in sentences:
+        if _sentence_falsely_acknowledges_user_detail(sentence, question):
+            logger.info("Dropping false acknowledgment-of-user-detail sentence: %r", sentence)
+            continue
+        kept.append(sentence)
+
+    if not kept:
+        return answer
+    return " ".join(kept)
+
+
 MANDATORY_MODULES_QUESTION_PATTERN = re.compile(
     r"\b(mandatory|compulsory|required)\b[^.?!\n]*\bmodules?\b|\bpflichtmodule",
     re.IGNORECASE,
@@ -384,6 +443,56 @@ def _ensure_mandatory_module_list_complete(question: str, hits: list[SourceHit],
         return "\n".join(lines)
 
     return answer
+
+
+# manual-qa:23 ("after enrollment, can I apply for late arrival due to a visa delay")
+# and manual-qa:10 ("visa delayed - can I enroll late") describe related but distinct
+# scenarios - see build_prompt's cross-entry synthesis instruction in
+# src/prompts/prompts.py. Confirmed (see investigation) that even an explicit,
+# example-driven prompt instruction to pull relevant facts from other retrieved
+# entries does not reliably make the model include manual-qa:10's grace-period figure
+# when manual-qa:23 is the top-ranked/primary source, so this is a deterministic
+# backstop rather than relying on prompt compliance alone (same rationale as
+# _strip_fabricated_ects_conversion). Narrowly scoped to this one chunk-id pair, not a
+# general blend-everything mechanism, to avoid the blending/fabrication risk a broader
+# rule would carry (see §9.2/§9.3).
+RELATED_ENTRY_FACT_PRIMARY_SOURCE = "manual-qa:23"
+RELATED_ENTRY_FACT_SECONDARY_SOURCE = "manual-qa:10"
+RELATED_ENTRY_FACT_MARKER = "two to three weeks"
+
+
+def _ensure_related_entry_facts_included(answer: str, hits: list[SourceHit]) -> str:
+    """Appends manual-qa:10's grace-period sentence, copied verbatim (not paraphrased,
+    not reconstructed), when manual-qa:23 is the primary (rank #1) source, manual-qa:10
+    is also present among the retrieved hits, and the generated answer doesn't already
+    mention the grace period.
+    """
+    if not hits or hits[0].source != RELATED_ENTRY_FACT_PRIMARY_SOURCE:
+        return answer
+    if RELATED_ENTRY_FACT_MARKER in answer.lower():
+        return answer
+
+    secondary_hit = next(
+        (h for h in hits if h.source == RELATED_ENTRY_FACT_SECONDARY_SOURCE), None
+    )
+    if secondary_hit is None:
+        return answer
+
+    secondary_answer = secondary_hit.text.split("\nA:", 1)[-1].strip()
+    sentences = re.split(r"(?<=[.!?])\s+", secondary_answer)
+    grace_period_sentence = next(
+        (s.strip() for s in sentences if RELATED_ENTRY_FACT_MARKER in s.lower()), None
+    )
+    if grace_period_sentence is None:
+        return answer
+
+    return (
+        f"{answer.rstrip()} "
+        "Note: that specific policy is about formally applying for late-arrival status "
+        "after enrollment. If you are instead referring to simply arriving a little "
+        "later than the semester start, a related but different situation applies: "
+        f"{grace_period_sentence}"
+    )
 
 
 class ChromaKeywordRetriever(BaseRetriever):
@@ -641,7 +750,9 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
     answer = (response.message.content or "").strip()
     answer = _strip_fabricated_amounts(hits, answer)
     answer = _strip_fabricated_ects_conversion(answer)
+    answer = _strip_false_acknowledgment_of_user_details(answer, question)
     answer = _ensure_mandatory_module_list_complete(question, hits, answer)
+    answer = _ensure_related_entry_facts_included(answer, hits)
 
     return AnswerResult(
         answer=answer,

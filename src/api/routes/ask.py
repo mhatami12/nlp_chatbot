@@ -74,12 +74,40 @@ def _select_primary_source(result, question: str) -> PrimarySource | None:
         # manual-qa:<id> is an internal placeholder (see §12 / ingest_manual_qa.py) -
         # it must stay that way in ChromaDB and in result.sources so drift-detection
         # exclusion keeps working, but the user-facing response can surface a real
-        # URL when the generated answer happens to have quoted one verbatim from the
-        # source chunk (most manual-QA entries don't embed one, so this is a
-        # best-effort upgrade, not a requirement).
-        embedded_url = _extract_markdown_link_url(result.answer)
+        # URL when the underlying chunk embeds one. Extracted from best_source.text
+        # (the static, curated chunk text), not result.answer (the model's generated
+        # text) - confirmed in live testing that the model doesn't reliably preserve
+        # the markdown link verbatim in its own phrasing (e.g. paraphrasing to
+        # "contact the Admissions Office directly" drops it), which made this
+        # non-deterministic even though the underlying chunk and its link never
+        # change. Reading the chunk directly removes the dependency on model
+        # behavior entirely (most manual-QA entries don't embed a URL at all, so this
+        # is a best-effort upgrade, not a requirement).
+        embedded_url = _extract_markdown_link_url(best_source.text)
         if embedded_url:
             source_url = embedded_url
+        else:
+            # No embedded link in the manual-qa chunk itself - if a real crawled
+            # source (not another manual-qa placeholder) is already among this
+            # query's retrieved sources, prefer its URL as a citable fallback over
+            # the internal manual-qa:<id> placeholder, which isn't clickable for the
+            # end user. Only draws from sources already retrieved for THIS query
+            # (they've already passed the category/distance filters to get there),
+            # never fetched or guessed from elsewhere. title/category stay
+            # attributed to the manual-qa entry - it's still the actual source of
+            # the answer content, only the citation url changes.
+            crawled_fallback = max(
+                (
+                    source
+                    for source in result.sources
+                    if (source.url or source.source)
+                    and not (source.url or source.source).startswith(MANUAL_QA_URL_PREFIX)
+                ),
+                key=lambda source: float(source.distance),
+                default=None,
+            )
+            if crawled_fallback is not None:
+                source_url = crawled_fallback.url or crawled_fallback.source
 
     return PrimarySource(
         title=best_source.source or source_url,
