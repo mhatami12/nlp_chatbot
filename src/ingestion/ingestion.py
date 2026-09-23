@@ -94,7 +94,12 @@ def load_all_documents(data_dir: Path, allow_local_fallback: bool = True) -> lis
 
 
 def _clear_collection(collection: "chromadb.Collection") -> None:
-    """Delete all existing chunks before re-ingestion to prevent stale fragments."""
+    """Delete all existing chunks before re-ingestion to prevent stale fragments.
+
+    TODO: this wipes the ENTIRE collection, including any manually-ingested chunks
+    (see scripts/ingest_manual_qa.py) - there's no automatic recovery. Re-run
+    scripts/ingest_manual_qa.py after any full re-ingestion to restore them.
+    """
     existing = collection.get(include=[])
     ids = existing.get("ids", []) if existing else []
     if ids:
@@ -281,7 +286,14 @@ def run_ingestion(
     data_dir: Path,
     allow_local_fallback: bool = True,
 ) -> IngestionResult:
-    """Orchestrates a full ingestion pass: load -> chunk -> embed -> store."""
+    """Orchestrates a full ingestion pass: load -> chunk -> embed -> store.
+
+    TODO: this calls _clear_collection(), which wipes the entire collection
+    including any manually-ingested chunks (see scripts/ingest_manual_qa.py) -
+    with no automatic recovery. Re-run scripts/ingest_manual_qa.py after any
+    full re-ingestion (whether triggered here, via ensure_ingested()'s drift
+    checks, or manually) to restore them.
+    """
     logger.info("Starting ingestion run")
     documents = load_all_documents(data_dir, allow_local_fallback=allow_local_fallback)
     _clear_collection(collection)
