@@ -27,6 +27,12 @@ PER_DOCUMENT_FACT_EXTRACTORS = [extract_english_proficiency_facts, extract_modul
 if TYPE_CHECKING:
     import chromadb
 from src.ingestion.web_loader import CrawlConfig, crawl_web_documents, load_source_urls
+from src.ingestion.structured_pdf import (
+    DOCUMENT_TYPES,
+    build_structured_chunks,
+    chunk_id,
+    structured_metadata,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +180,24 @@ def _needs_reingestion_for_category_drift(
     return False
 
 
+def _structured_chunks(doc: dict) -> list[tuple[str, dict]] | None:
+    """Structure-aware chunks for the few PDFs whose output was verified by hand
+    (structured_pdf.DOCUMENT_TYPES); None for everything else.
+
+    Fails closed: any problem (layout not recognised, a word missing from the structured
+    output, ...) logs a warning and returns None, so the document goes through the
+    normal chunk_text() path exactly as before.
+    """
+    url = doc.get("url")
+    if url not in DOCUMENT_TYPES or not doc.get("pdf_bytes"):
+        return None
+    try:
+        return build_structured_chunks(doc["pdf_bytes"], DOCUMENT_TYPES[url])
+    except Exception as exc:
+        logger.warning("Structured extraction failed for %s; using normal chunking: %s", url, exc)
+        return None
+
+
 def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -> int:
     """Chunks, embeds, and upserts documents in batches. Returns chunk count.
 
@@ -214,7 +238,21 @@ def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -
 
     for doc in documents:
         cleaned_text, audience_notes = extract_audience_specific_notes(doc["text"])
-        doc_chunks = chunk_text(cleaned_text)
+        structured = _structured_chunks(doc)
+        if structured is not None:
+            # Replaces only the plain text chunks of this document. doc["text"] is
+            # unchanged, so fact extractors / audience notes / categories behave as before.
+            logger.info("Structured chunking for %s: %d chunk(s)", doc["source"], len(structured))
+            for i, (chunk, extra) in enumerate(structured):
+                ids.append(chunk_id(doc["url"], i))
+                texts.append(chunk)
+                metadatas.append(structured_metadata(
+                    doc["url"], doc.get("category", "general"), DOCUMENT_TYPES[doc["url"]],
+                    extra, CHUNK_STRATEGY_VERSION,
+                ))
+            doc_chunks = []
+        else:
+            doc_chunks = chunk_text(cleaned_text)
         synthesized_facts = [
             fact for fact in (extractor(doc["text"]) for extractor in PER_DOCUMENT_FACT_EXTRACTORS) if fact
         ]
