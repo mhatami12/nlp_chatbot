@@ -6,6 +6,7 @@ from src.chunking.chunking import (
     extract_module_list_facts,
     extract_toefl_mention,
     find_evaluation_fee_source,
+    snap_start_to_word,
 )
 
 EVALUATION_FEE_PAGE_TEXT = """
@@ -351,3 +352,20 @@ def test_extract_mandatory_module_entries_parses_the_synthesized_chunk():
 
 def test_extract_mandatory_module_entries_returns_empty_list_for_unrelated_text():
     assert extract_mandatory_module_entries(UNRELATED_PAGE_TEXT) == []
+
+
+def test_snap_start_to_word_moves_mid_word_start_back_to_word_boundary():
+    text = "Module Free Elective Understanding"
+    pos = text.index("ective")
+    assert snap_start_to_word(text, pos) == text.index("Elective")
+
+
+def test_snap_start_to_word_leaves_boundary_start_unchanged():
+    text = "Module Free Elective Understanding"
+    pos = text.index("Free")
+    assert snap_start_to_word(text, pos) == pos
+
+
+def test_snap_start_to_word_leaves_start_unchanged_when_no_whitespace_in_window():
+    text = "a" * 50
+    assert snap_start_to_word(text, 30, window=20) == 30

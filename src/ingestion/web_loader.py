@@ -1,5 +1,6 @@
 import logging
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -11,6 +12,93 @@ from bs4 import BeautifulSoup
 from src.config import settings
 
 logger = logging.getLogger(__name__)
+
+CP_LINE = re.compile(r"^\d+ CP$")      # label of a box, e.g. "10 CP"
+LEGEND_WORD = re.compile(r"^\(\d+$")   # legend entries look like "(45 CP)"
+LINE_TOL = 3                           # points: words closer than this vertically = same line
+
+
+def _group_lines(words):
+    """Group words into lines, top-to-bottom, each line left-to-right."""
+    lines = []
+    for w in sorted(words, key=lambda w: (w["top"], w["x0"])):
+        if lines and abs(w["top"] - lines[-1][0]["top"]) < LINE_TOL:
+            lines[-1].append(w)
+        else:
+            lines.append([w])
+    return [" ".join(x["text"] for x in sorted(l, key=lambda w: w["x0"])) for l in lines]
+
+
+def extract_grid_page(page):
+    """Column-aware text for a semester-grid page, or None if the page isn't one."""
+    # 1. Column boundaries = the thin vertical divider lines (drawn as rects).
+    dividers = sorted((r["x0"] + r["x1"]) / 2 for r in page.rects
+                      if r["width"] < 1.5 and r["height"] > 50)
+    if not dividers:
+        return None
+    n_cols = len(dividers) + 1
+
+    def col_of(w):
+        return sum((w["x0"] + w["x1"]) / 2 > d for d in dividers)
+
+    words = page.extract_words()
+
+    # 2. Header row: exactly one single-digit semester number per column, on one line.
+    digits = [w for w in words if len(w["text"]) == 1 and w["text"].isdigit()]
+    header = None
+    for d in digits:
+        row = [w for w in digits if abs(w["top"] - d["top"]) < LINE_TOL]
+        if len(row) == n_cols and sorted(col_of(w) for w in row) == list(range(n_cols)):
+            header = sorted(row, key=col_of)
+            break
+    if header is None:
+        return None
+    grid_top = min(w["top"] for w in header)
+    header_ids = {id(w) for w in header}
+
+    # 3. Legend starts at the first "(45 CP)"-style word below the header.
+    legend_tops = [w["top"] for w in words if LEGEND_WORD.match(w["text"]) and w["top"] > grid_top]
+    legend_top = min(legend_tops) - LINE_TOL if legend_tops else page.height + 1
+
+    preamble = [w for w in words if w["top"] < grid_top - LINE_TOL]
+    legend = [w for w in words if w["top"] >= legend_top]
+    body = [w for w in words
+            if grid_top - LINE_TOL <= w["top"] < legend_top and id(w) not in header_ids]
+
+    # "M" marker above a column = mobility window for that semester.
+    m_marks = [w for w in preamble if w["text"] == "M"]
+    preamble = [w for w in preamble if w["text"] != "M"]
+    mobility = [f"Mobility window (M): Semester {header[col_of(m)]['text']}" for m in m_marks]
+
+    # 4. Per column: a box starts at its "<n> CP" line; the lines under it are the module name.
+    grid_lines = []
+    for c in range(n_cols):
+        sem = header[c]["text"]
+        boxes = []
+        for line in _group_lines([w for w in body if col_of(w) == c]):
+            if CP_LINE.match(line):
+                boxes.append([line, []])
+            elif not boxes:
+                return None        # text above the first CP label -> layout not understood
+            else:
+                boxes[-1][1].append(line)
+        for cp, name_lines in boxes:
+            if not name_lines:
+                return None        # CP label with no module name -> layout not understood
+            grid_lines.append(f"Semester {sem}: {' '.join(name_lines)} ({cp})")
+
+    sections = ["\n".join(_group_lines(preamble)),
+                "\n".join(mobility + grid_lines),
+                "\n".join(_group_lines(legend))]
+    text = "\n\n".join(s for s in sections if s)
+
+    # 5. Safety: we only rearranged words - every word on the page must appear in the output.
+    norm = lambda t: t.strip("():")
+    missing = Counter(norm(w["text"]) for w in words) - Counter(norm(t) for t in text.split())
+    if missing:
+        return None
+    return text
+
 
 _SKIPPED_LINK_SCHEMES = ("mailto:", "tel:", "javascript:")
 
@@ -174,6 +262,11 @@ def _extract_text_from_pdf(content: bytes) -> str:
     page_texts: list[str] = []
     with pdfplumber.open(BytesIO(content)) as pdf:
         for page in pdf.pages:
+            grid_text = extract_grid_page(page)
+            if grid_text is not None:
+                page_texts.append(grid_text)
+                continue
+
             all_tables = page.find_tables()
             tables = [t for t in all_tables if max((len(r) for r in t.extract()), default=0) >= _MIN_TABLE_COLUMNS]
             table_bboxes = [t.bbox for t in tables]
@@ -245,7 +338,7 @@ def _parse_response(
 
     category = _detect_category(url, text, target.category_hint)
     
-    return {
+    doc = {
         "id": _slugify(url),
         "text": text,
         "source": url,
@@ -253,6 +346,11 @@ def _parse_response(
         "url": url,
         "seed_url": target.seed_url or url,
     }
+    if is_pdf:
+        # Raw bytes for src/ingestion/structured_pdf.py (verified structure-aware chunking
+        # for a few table PDFs). In memory only - never stored in ChromaDB.
+        doc["pdf_bytes"] = response.content
+    return doc
 
 
 def _normalize_url(url: str) -> str:

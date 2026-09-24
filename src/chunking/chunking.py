@@ -428,6 +428,16 @@ def extract_audience_specific_notes(text: str) -> tuple[str, list[dict]]:
     return remaining, notes
 
 
+def snap_start_to_word(text, pos, window=20):
+    """Move a chunk start back so it doesn't begin in the middle of a word."""
+    if pos <= 0 or pos >= len(text) or text[pos - 1].isspace():
+        return pos
+    for p in range(pos - 1, max(pos - window, 1) - 1, -1):
+        if text[p - 1].isspace():
+            return p
+    return pos
+
+
 def _split_long_paragraph(paragraph: str, chunk_size: int, overlap: int) -> list[str]:
     """Split very long paragraphs while trying to preserve sentence boundaries."""
     if len(paragraph) <= chunk_size:
@@ -441,7 +451,7 @@ def _split_long_paragraph(paragraph: str, chunk_size: int, overlap: int) -> list
         step = max(1, chunk_size - overlap)
         while start < len(paragraph):
             chunks.append(paragraph[start : start + chunk_size].strip())
-            start += step
+            start = snap_start_to_word(paragraph, start + step)
         return [c for c in chunks if c]
 
     chunks = []
