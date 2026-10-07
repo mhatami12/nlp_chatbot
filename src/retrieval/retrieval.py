@@ -794,7 +794,9 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
             settings.multipart_max_subquestions,
             fallback_hits=general_hits,
         )
-        hits = merge_hits(sub_questions, general_hits)
+        # the situation described before the questions (visa delay, planned modules, ...)
+        preface_hits = retrieve(collection, preface, settings.multipart_k_per_subquestion)[0] if preface else []
+        hits = merge_hits(sub_questions, list(general_hits) + list(preface_hits))
     else:
         sub_questions = []
 
@@ -820,7 +822,7 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
             prompts_sent.append(prompt)
             return _chat(prompt)
 
-        answer = answer_multipart(preface, sub_questions, chat)
+        answer = answer_multipart(preface, sub_questions, chat, preface_hits)
         answer = _strip_fabricated_amounts(hits, answer)
         answer = _strip_fabricated_ects_conversion(answer)
         answer = _strip_false_acknowledgment_of_user_details(answer, question)

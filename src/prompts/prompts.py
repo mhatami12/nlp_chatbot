@@ -93,8 +93,8 @@ def build_subquestion_prompt(sub_question: str, hits: list[SourceHit]) -> ChatPr
         "about lecture recordings, or a different study programme) does NOT answer it.\n"
         f"If the context does not directly answer the question, reply with exactly: "
         f"{SUBQUESTION_NOT_ANSWERED}\n"
-        "Otherwise reply with at most two sentences: first the direct answer, then at most one "
-        "short explanation. Copy the relevant wording from the context as closely as possible, "
+        "Otherwise reply with at most three sentences: first the direct answer, then at most two "
+        "short explanations - if the context names a person or office to contact, include it. Copy the relevant wording from the context as closely as possible, "
         "and keep every number, date, name, fee and credit value exactly as written there. Do not "
         "add anything that is not in the context, do not repeat questions from the context, and "
         "do not use Markdown or labels such as 'Answer:' or 'Explanation:'.\n"
@@ -119,6 +119,23 @@ def build_general_info_prompt(preface: str) -> ChatPrompt:
         "Restate, in one or two sentences, the situation the user describes in their message, "
         "addressing them as 'you' (e.g. 'You are an admitted ... student ...'). Only use what the "
         "message says. Do not answer any question, give no advice and add no facts."
+    )
+    return ChatPrompt(system=system, user=preface)
+
+
+def build_situation_facts_prompt(preface: str, hits: list[SourceHit]) -> ChatPrompt:
+    """Facts from the sources about the situation the user describes before their numbered
+    questions (e.g. a visa delay, the modules they plan to take) - for 'General information'."""
+    context = "\n".join(f"- {hit.text}" for hit in hits)
+    system = (
+        "The user describes their situation below. Using ONLY the context, give the ONE fact that "
+        "is most directly relevant to this situation - for example whether the university issues "
+        "letters for late arrival or for the visa process, or a rule about arriving late. Write it "
+        "as a single sentence copied as closely as possible from the context, keeping every "
+        "number, date and name exactly as written. Do not "
+        "answer any numbered question, give no advice of your own and do not use Markdown or labels. "
+        "If nothing in the context is directly relevant to the situation, reply with exactly: NONE\n"
+        f"Context:\n{context}"
     )
     return ChatPrompt(system=system, user=preface)
 

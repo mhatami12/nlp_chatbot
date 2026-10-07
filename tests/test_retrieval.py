@@ -420,3 +420,45 @@ def test_grounded_text_removes_answer_labels():
     # then dropped: the source writes "Sem.", never "semester")
     assert out == 'The module title "Applied Linguistics (P)" is specified for the Wi semester.'
 
+
+
+from src.retrieval.multipart import answer_multipart  # noqa: E402,F811
+
+
+def test_general_information_adds_grounded_facts_about_the_situation():
+    letters = SourceHit(text="Q: Can the university provide an official letter confirming late arrival for my visa?\n"
+                             "A: No. The university does not issue late-arrival letters for visa purposes.",
+                        source="https://x.de/faq", url="https://x.de/faq", distance=5.0)
+    _, subs = split_sub_questions(STUDENT_EMAIL)
+    for sq in subs:
+        sq.hits = []
+
+    def fake_chat(prompt):
+        if "short title" in prompt.system:
+            return "1: Online\n2: Exams\n3: Applied Linguistics"
+        if "Restate" in prompt.system:
+            return "You are an admitted MSc student."
+        if "give the ONE fact" in prompt.system:
+            return ("The university does not issue late-arrival letters for visa purposes.\n"
+                    "You can follow all lectures online from home.")          # invented -> dropped
+        return "NONE"
+
+    answer = answer_multipart("I am an admitted MSc student with a visa delay.", subs, fake_chat, [letters])
+    general = answer.split("\n\n")[0]
+    assert general == ("General information\nYou are an admitted MSc student.\n"
+                       "- The university does not issue late-arrival letters for visa purposes.\n"
+                       "Source: https://x.de/faq")
+
+
+def test_grounded_text_does_not_split_after_titles():
+    support = "No. Please contact [Prof. Dr. Achim Rettinger](https://x.de/rettinger) about your situation."
+    reply = "No. Please contact Prof. Dr. Achim Rettinger about your situation."
+    assert grounded_text(reply, support) == reply
+
+
+def test_focus_hits_always_keeps_curated_manual_qa_entries():
+    ml = SourceHit(text="Machine Learning for Natural Language Understanding (P) Sem.: Wi", source="plan", distance=3.0)
+    qa = SourceHit(text="Q: Are there separate arrangements for late arrivals?\nA: No.", source="manual-qa:24", distance=5.0)
+    other = SourceHit(text="Application periods.", source="faq", distance=2.0)
+    q = "For Machine Learning for NLU, the module includes a practical course and a seminar. Is there an alternative?"
+    assert focus_hits(q, [ml, qa, other]) == [ml, qa]

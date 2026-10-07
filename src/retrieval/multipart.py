@@ -31,6 +31,7 @@ from src.prompts.prompts import (
     ChatPrompt,
     build_general_info_prompt,
     build_next_steps_prompt,
+    build_situation_facts_prompt,
     build_subquestion_prompt,
     build_titles_prompt,
 )
@@ -167,7 +168,12 @@ _NOT_COVERED_STATEMENT = re.compile(
     re.IGNORECASE,
 )
 _WORD = re.compile(r"[A-Za-zÄÖÜäöüß]{4,}")
-_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"'(])")
+# sentence end, but not after a title or abbreviation ("contact Prof. Dr. Achim Rettinger")
+_NO_SPLIT_AFTER = ("Prof.", "Dr.", "Mr.", "Ms.", "Mrs.", "e.g.", "i.e.", "No.", "Nr.", "St.", "ca.",
+                   "vs.", "etc.", "approx.", "cf.", "incl.", "M.Sc.", "B.Sc.", "M.A.", "B.A.", "z.B.")
+_SENTENCE_BOUNDARY = re.compile(
+    "".join(f"(?<!{re.escape(a)})" for a in _NO_SPLIT_AFTER) + r"(?<=[.!?])\s+(?=[A-Z\"'(])"
+)
 
 
 def _stem(word: str) -> str:
@@ -358,7 +364,11 @@ def focus_hits(question: str, hits: list[SourceHit]) -> list[SourceHit]:
     names = [n.lower() for n in name_bigrams(question)]
     if not names:
         return hits
-    focused = [h for h in hits if any(n in h.text.lower() for n in names)]
+    # curated manual-QA entries are written for exactly such questions and often do not
+    # repeat the module name (entry 24 answers the Machine Learning for NLU attendance
+    # question generally) - they are always kept
+    focused = [h for h in hits
+               if any(n in h.text.lower() for n in names) or (h.source or "").startswith("manual-qa:")]
     return focused or hits
 
 
@@ -403,7 +413,39 @@ def validate_grounding(sub_questions: list[SubQuestion]) -> None:
 
 
 # --- stage 5: deterministic final assembly ---------------------------------------------------
-def assemble_answer(preface: str, sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str]) -> str:
+MAX_SITUATION_FACTS = 1          # one fact, one link - General information stays short
+
+
+def situation_facts(preface: str, hits: list[SourceHit], chat: Callable[[ChatPrompt], str]) -> list[tuple[str, str]]:
+    """[(fact, source url)] from the sources about the situation in the preface (e.g. "the
+    university does not issue late-arrival letters" for a student with a visa delay).
+    Every fact goes through the same grounding check as the item answers."""
+    if not preface or not hits:
+        return []
+    reply = chat(build_situation_facts_prompt(preface, hits)).strip()
+    if not reply or reply.upper().startswith("NONE"):
+        return []
+    context = "\n".join(h.text for h in hits)
+    facts: list[tuple[str, str]] = []
+    for line in reply.splitlines():
+        line = re.sub(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s*", "", line).strip()
+        if not line or line.upper() == "NONE":
+            continue
+        fact = grounded_text(line, context, max_sentences=1)
+        if fact and fact not in (f for f, _ in facts):
+            facts.append((fact, best_source_url(fact, hits)))
+        if len(facts) == MAX_SITUATION_FACTS:
+            break
+    logger.info("[multipart 5/5] %d situation fact(s) for General information", len(facts))
+    return facts
+
+
+def assemble_answer(
+    preface: str,
+    sub_questions: list[SubQuestion],
+    chat: Callable[[ChatPrompt], str],
+    preface_hits: list[SourceHit] = (),
+) -> str:
     """Fixed layout, built in code. The three small generated parts are validated too:
     titles (2-8 words, else the sub-question itself), General information (only what
     the user's own message says) and Next steps (only what the validated answers say)."""
@@ -421,7 +463,10 @@ def assemble_answer(preface: str, sub_questions: list[SubQuestion], chat: Callab
         if reply.upper() != "NONE":
             next_steps = grounded_text(reply, covered, max_sentences=2)
 
-    parts = ["General information\n" + (general or GENERAL_INFO_FALLBACK)]
+    general_lines = [general or GENERAL_INFO_FALLBACK]
+    for fact, url in situation_facts(preface, list(preface_hits), chat):
+        general_lines.append(f"- {fact}" + (f"\nSource: {url}" if url else ""))
+    parts = ["General information\n" + "\n".join(general_lines)]
     current_heading = None
     for sq in sub_questions:
         if sq.heading and sq.heading != current_heading:
@@ -439,11 +484,17 @@ def assemble_answer(preface: str, sub_questions: list[SubQuestion], chat: Callab
 
 
 # --- the whole flow -------------------------------------------------------------------------
-def answer_multipart(preface: str, sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str]) -> str:
-    """Stages 3-5 for sub-questions whose contexts are already retrieved."""
+def answer_multipart(
+    preface: str,
+    sub_questions: list[SubQuestion],
+    chat: Callable[[ChatPrompt], str],
+    preface_hits: list[SourceHit] = (),
+) -> str:
+    """Stages 3-5 for sub-questions whose contexts are already retrieved. preface_hits:
+    chunks retrieved for the situation described before the questions."""
     generate_answers(sub_questions, chat)
     validate_grounding(sub_questions)
-    return assemble_answer(preface, sub_questions, chat)
+    return assemble_answer(preface, sub_questions, chat, preface_hits)
 
 
 def run_multipart_pipeline(
