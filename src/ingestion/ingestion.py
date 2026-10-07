@@ -27,6 +27,8 @@ PER_DOCUMENT_FACT_EXTRACTORS = [extract_english_proficiency_facts, extract_modul
 if TYPE_CHECKING:
     import chromadb
 from src.ingestion.web_loader import CrawlConfig, crawl_web_documents, load_source_urls
+from src.ingestion.structured_html import DOCUMENT_TYPE as WEB_PAGE_DOCUMENT_TYPE
+from src.ingestion.structured_html import build_structured_html_chunks
 from src.ingestion.structured_pdf import (
     DOCUMENT_TYPES,
     build_structured_chunks,
@@ -180,19 +182,26 @@ def _needs_reingestion_for_category_drift(
     return False
 
 
+def _document_type(url: str) -> str:
+    return DOCUMENT_TYPES[url] if url in DOCUMENT_TYPES else WEB_PAGE_DOCUMENT_TYPE
+
+
 def _structured_chunks(doc: dict) -> list[tuple[str, dict]] | None:
     """Structure-aware chunks for the few PDFs whose output was verified by hand
-    (structured_pdf.DOCUMENT_TYPES); None for everything else.
+    (structured_pdf.DOCUMENT_TYPES) and for uni-trier.de web pages (structured_html);
+    None for everything else.
 
     Fails closed: any problem (layout not recognised, a word missing from the structured
     output, ...) logs a warning and returns None, so the document goes through the
     normal chunk_text() path exactly as before.
     """
     url = doc.get("url")
-    if url not in DOCUMENT_TYPES or not doc.get("pdf_bytes"):
-        return None
     try:
-        return build_structured_chunks(doc["pdf_bytes"], DOCUMENT_TYPES[url])
+        if url in DOCUMENT_TYPES and doc.get("pdf_bytes"):
+            return build_structured_chunks(doc["pdf_bytes"], DOCUMENT_TYPES[url])
+        if doc.get("html_bytes"):
+            return build_structured_html_chunks(doc["html_bytes"], url)
+        return None
     except Exception as exc:
         logger.warning("Structured extraction failed for %s; using normal chunking: %s", url, exc)
         return None
@@ -247,7 +256,7 @@ def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -
                 ids.append(chunk_id(doc["url"], i))
                 texts.append(chunk)
                 metadatas.append(structured_metadata(
-                    doc["url"], doc.get("category", "general"), DOCUMENT_TYPES[doc["url"]],
+                    doc["url"], doc.get("category", "general"), _document_type(doc["url"]),
                     extra, CHUNK_STRATEGY_VERSION,
                 ))
             doc_chunks = []
