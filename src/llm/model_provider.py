@@ -83,7 +83,7 @@ def configure_llamaindex_llm(device: str) -> None:
     Settings.llm = HuggingFaceLLM(
         model_name=settings.hf_model_repo,
         tokenizer_name=settings.hf_model_repo,
-        device_map=device,
+        device_map=settings.llm_device_map or device,
         model_kwargs={_DTYPE_KWARG: _dtype_for_device(device)},
         generate_kwargs={"do_sample": False, "repetition_penalty": settings.repetition_penalty},
         stopping_ids=_resolve_stopping_ids(settings.hf_model_repo),

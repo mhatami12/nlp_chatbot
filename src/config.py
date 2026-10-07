@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     multipart_max_subquestions: int = 10
     hf_model_repo: str = "Qwen/Qwen2.5-3B-Instruct"
     device: str = "auto"
+    # Optional device_map for the generator only (embeddings and reranker keep `device`).
+    # "auto" lets transformers/accelerate split the model across all visible GPUs - needed
+    # on the shared server when no single free GPU fits the 7B model (e.g. two free 11 GB
+    # RTX 2080 Ti: CUDA_VISIBLE_DEVICES=1,2 CHATBOT_LLM_DEVICE_MAP=auto ./start.sh).
+    llm_device_map: str | None = None
     max_new_tokens: int = 512
     # 1.05 matches Qwen2.5-Instruct's own published generation_config.json default.
     # Higher values (e.g. 1.15) combined with greedy decoding (do_sample=False below)
