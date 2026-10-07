@@ -239,6 +239,24 @@ body {
   border: 1px solid var(--line);
   border-bottom-left-radius: 4px;
 }
+/* keep the line breaks of bullet-point answers (text is still rendered escaped by React) */
+.message-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.message-link {
+  color: var(--uni-blue);
+  word-break: break-all;
+}
+.source-chip-inline {
+  display: flex;
+  margin-top: 4px;
+  margin-bottom: 2px;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .message-loading .message-text {
   color: var(--muted);
   font-style: italic;

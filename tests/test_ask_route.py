@@ -119,3 +119,34 @@ def test_ask_handles_gpa_conversion_without_retrieval_pipeline():
     assert body["primary_source"] is None
     mock_ensure.assert_not_called()
     mock_answer.assert_not_called()
+
+
+def test_ask_links_the_source_the_answer_came_from_not_just_the_top_ranked_chunk():
+    # Observed 2026-10-06: the FAQ chunk was rank #1, but the answer came from the
+    # study-plan chunk, and the FAQ page was shown as the link.
+    result = AnswerResult(
+        answer="Applied Linguistics (P) is usually offered in the winter semester (Wi).",
+        prompt="prompt",
+        sources=[
+            # the two generic chunks share "offered", "winter", "semester" with the answer -
+            # with unweighted word overlap they tied with the study plan and won on rank
+            SourceHit(text="For German taught programs: application period starts usually in the beginning of May "
+                           "for the start of studies in the winter semester. Courses are offered in English.",
+                      source="https://example.com/faq", url="https://example.com/faq", distance=2.0),
+            SourceHit(text="We strongly recommend to start in the winter semester. In the winter semester most "
+                           "introductory courses are offered.",
+                      source="https://example.com/start", url="https://example.com/start", distance=1.5),
+            SourceHit(text="Applied Linguistics (P)\nModule code: MA2ELI3005\nSem.: Wi\nCP: 10\n"
+                           "Natural Language Processing | Study plan | Start in winter term",
+                      source="https://example.com/study-plan.pdf", url="https://example.com/study-plan.pdf",
+                      distance=1.0),
+        ],
+        categories_used=[],
+    )
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
+         patch("src.api.routes.ask.answer_question", return_value=result):
+        response = client.post("/api/ask", json={"query": "In which semester is Applied Linguistics usually offered?"})
+
+    assert response.json()["primary_source"]["url"] == "https://example.com/study-plan.pdf"

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Menu } from 'lucide-react';
+import MessageText from './MessageText';
 
 function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) {
   const [query, setQuery] = useState('');
@@ -176,7 +177,11 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
         <div className="chat-thread" ref={threadRef} onScroll={handleThreadScroll}>
           {messages.map((message, index) => (
             <div key={index} className={`message message-${message.role}`}>
-              <div className="message-text">{message.text}</div>
+              {message.role === 'assistant' ? (
+                <MessageText text={message.text} siteName={t.sourceSiteName} />
+              ) : (
+                <div className="message-text">{message.text}</div>
+              )}
               {message.role === 'assistant' && message.source && (
                 <a
                   className="source-chip"

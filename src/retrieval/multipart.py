@@ -1,0 +1,465 @@
+"""Multi-part questions: the pipeline for a long message with several questions.
+
+    Long user query
+      -> 1. decompose_question()       split into sub-questions (+ group headings)
+      -> 2. retrieve_contexts()        Q_i -> retrieval -> context_i   (one pass each)
+      -> 3. generate_answers()         context_i -> answer_i           (one model call each,
+                                       the model only ever sees its own context)
+      -> 4. validate_grounding()       every sentence of answer_i is checked against
+                                       context_i; unsupported sentences are dropped, and
+                                       an empty result becomes NOT_COVERED_TEXT
+      -> 5. assemble_answer()          deterministic layout: General information /
+                                       Regarding ... / numbered items / Next steps
+
+Why: with ONE retrieval pass and ONE generation for the whole message, most
+sub-questions had no relevant context and the model answered them anyway - with
+text from unrelated chunks or with invented facts (test question of 2026-10-05,
+see scripts/diagnose_multipart_question.py).
+
+run_multipart_pipeline() runs all five stages; retrieval and the model are passed in
+as functions, so every stage can be tested without ChromaDB or an LLM.
+"""
+import logging
+import math
+import re
+from dataclasses import dataclass, field
+from typing import Callable
+
+from src.api.schemas import SourceHit
+from src.prompts.prompts import (
+    SUBQUESTION_NOT_ANSWERED,
+    ChatPrompt,
+    build_general_info_prompt,
+    build_next_steps_prompt,
+    build_subquestion_prompt,
+    build_titles_prompt,
+)
+
+logger = logging.getLogger(__name__)
+
+# Fixed wording for a sub-question whose retrieval found nothing. Deterministic on
+# purpose: prompt-only steering has been unreliable in this project before
+# (see §9.2/§9.3/§9.14.3), so the guard below writes this text itself.
+NOT_COVERED_TEXT = (
+    "The available sources don't cover this. "
+    "Please contact the responsible office or your programme coordinator directly."
+)
+
+# "1. Is ..." / "2) For ..." - a number at the start or after whitespace, then an uppercase word.
+_NUMBER_MARKER = re.compile(r"(?:^|(?<=\s))(\d{1,2})[.)]\s+(?=[A-Z])")
+# A short trailing "heading:" such as "Questions about my study plan:". It starts after
+# the last sentence end, ")", "-" or bullet, so a preceding inline list item such as
+# "- Elements of Mathematics (Preparation Course)" is not taken into the heading.
+_TRAILING_HEADING = re.compile(r"\s*([A-Z][^.?!:)\-\u2013\u2022]{2,80}):\s*$")
+
+
+@dataclass
+class SubQuestion:
+    label: str                      # "1", "2", ... as written in the question
+    text: str                       # the sub-question itself
+    heading: str = ""               # group heading from the question, if any
+    hits: list[SourceHit] = field(default_factory=list)   # stage 2: its own context
+    raw_answer: str = ""            # stage 3: what the model replied
+    answer: str = ""                # stage 4: validated answer (or NOT_COVERED_TEXT)
+    dropped: list[str] = field(default_factory=list)      # stage 4: removed sentences
+    source_url: str = ""            # stage 5: link shown under this item's answer
+
+    @property
+    def context(self) -> str:
+        return "\n".join(hit.text for hit in self.hits)
+
+
+# --- stage 1: question decomposition ---------------------------------------------------
+MIN_SUBQUESTION_WORDS = 3
+
+
+def decompose_question(text: str) -> tuple[str, list[SubQuestion]]:
+    """Returns (preface, sub-questions). Fewer than 2 sub-questions -> not multi-part.
+
+    Numbered items ("1. ...", "2) ...") are used when there are at least two;
+    otherwise every sentence ending in "?" is a sub-question. A short "heading:"
+    right before an item (e.g. "Questions about my late arrival:") is kept as
+    that item's group heading.
+    """
+    markers = list(_NUMBER_MARKER.finditer(text))
+    if len(markers) >= 2:
+        preface = " ".join(text[: markers[0].start()].split())
+        heading = _heading_at_end(preface)
+        if heading:
+            preface = preface[: preface.rfind(heading)].strip()
+        items = []
+        for i, m in enumerate(markers):
+            end = markers[i + 1].start() if i + 1 < len(markers) else len(text)
+            body = " ".join(text[m.end():end].split())
+            next_heading = ""
+            if "?" in body:
+                tail = body[body.rfind("?") + 1:].strip()
+                next_heading = _heading_at_end(tail) if tail else ""
+                body = body[: body.rfind("?") + 1]
+            items.append(SubQuestion(label=m.group(1), text=body, heading=heading))
+            heading = next_heading or heading
+        return preface, items
+    # no numbering: every sentence ending in "?" is a sub-question ("Really?" is not)
+    questions = [" ".join(q.split()) for q in re.findall(r"[^.?!]*\?", text)]
+    questions = [q for q in questions if len(q.split()) >= MIN_SUBQUESTION_WORDS]
+    return "", [SubQuestion(label=str(i + 1), text=q) for i, q in enumerate(questions)]
+
+
+split_sub_questions = decompose_question   # old name, used by scripts/diagnose_multipart_question.py
+
+
+def _heading_at_end(text: str) -> str:
+    m = _TRAILING_HEADING.search(text)
+    return m.group(1).strip() if m else ""
+
+
+def is_multipart(sub_questions: list[SubQuestion]) -> bool:
+    return len(sub_questions) >= 2
+
+
+def merge_hits(sub_questions: list[SubQuestion], extra: list[SourceHit] = ()) -> list[SourceHit]:
+    """All distinct hits, best (lowest distance) first - used by the answer guards."""
+    seen, merged = set(), []
+    for hit in sorted([h for sq in sub_questions for h in sq.hits] + list(extra), key=lambda h: h.distance):
+        key = (hit.url or hit.source, hit.text)
+        if key not in seen:
+            seen.add(key)
+            merged.append(hit)
+    return merged
+
+
+# --- stage 4: grounding validation (the rules) ------------------------------------------------------------------
+# Applied to every generated sentence of a multi-part answer. A sentence is dropped when
+#   (a) it states a number, ordinal or month that is not in its context (verbatim rule:
+#       "second semester" when the context never says "second"), or
+#   (b) fewer than MIN_SUPPORT of its content words occur in its context (the model
+#       added content of its own, e.g. "They can assist you in completing the attendance
+#       requirements" with no such statement in the context), or
+#   (c) it is a question (a pasted FAQ question, not an answer).
+# Calibration: on the 7-part test question of 2026-10-05 the invented sentences scored
+# 0.00-0.50 (or failed rule a), sentences copied from the context 0.88-1.00. Checked
+# against 322 logged single-question answer sentences: what is dropped at 0.5 is mostly
+# content the context does not contain ("you are not eligible", "Certainly, I can assist
+# you with arranging a meeting", a semester the context never names). Wording words
+# such as "additionally" or "sources" are ignored so a correct, re-worded sentence is
+# not dropped for them.
+MIN_SUPPORT = 0.5
+_STOPWORDS = set("""
+about above after again against also among another anyone because been before being below
+between both cannot could does doing during each either else even every from further have
+having here into itself just like make many more most much must need only other over same
+shall should some such than that their them then there these they this those through under
+until upon very want were what when where which while will with within without would your
+yours ours please able usually generally regarding available information note
+additionally however therefore indicate indicates source sources context mentioned provided
+specific certain following include includes including example possible required requirement
+requirements
+""".split())
+_FACT_TOKEN = re.compile(
+    r"\b(\d[\d.,/:-]*|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|"
+    r"january|february|march|april|june|july|august|september|october|november|december)\b",
+    re.IGNORECASE,
+)
+# A sentence that only says what the sources do NOT cover (it states no fact itself).
+_NOT_COVERED_STATEMENT = re.compile(
+    r"\b(?:sources?|context|information)\b[^.]*?\b(?:not|n't|no)\b[^.]*?"
+    r"\b(?:cover|specif|mention|contain|provide|state|include|say)",
+    re.IGNORECASE,
+)
+_WORD = re.compile(r"[A-Za-zÄÖÜäöüß]{4,}")
+_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"'(])")
+
+
+def _stem(word: str) -> str:
+    word = word.lower()
+    for suffix in ("ing", "ed", "es", "s"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
+            return word[: -len(suffix)]
+    return word
+
+
+def content_words(text: str) -> list[str]:
+    """Stemmed words of 4+ letters that are not stop/wording words."""
+    return [_stem(w) for w in _WORD.findall(text) if w.lower() not in _STOPWORDS]
+
+
+def word_set(text: str) -> set[str]:
+    return {_stem(w) for w in _WORD.findall(text)}
+
+
+def answer_support(answer: str, text: str, doc_freq: dict[str, int], n_sources: int) -> float:
+    """Share of the answer's content words found in `text`, each word weighted by how
+    rare it is among the n_sources candidate texts (doc_freq: word -> number of
+    candidates containing it). A word every candidate contains ("semester") says little
+    about which source the answer came from; a rare one ("Linguistics") says a lot."""
+    words = content_words(answer)
+    if not words or not n_sources:
+        return 0.0
+    weight = {w: math.log(1 + n_sources / max(doc_freq.get(w, 0), 1)) for w in words}
+    present = word_set(text)
+    return sum(weight[w] for w in words if w in present) / sum(weight[w] for w in words)
+
+
+def document_frequencies(texts: list[str]) -> dict[str, int]:
+    freq: dict[str, int] = {}
+    for words in (word_set(t) for t in texts):
+        for w in words:
+            freq[w] = freq.get(w, 0) + 1
+    return freq
+
+
+_MARKDOWN_LINK = re.compile(r"\[[^\]]+\]\((https?://[^\s)]+)\)")
+
+
+def _citable_url(hit: SourceHit) -> str:
+    """A real URL for a hit: its own url, or for a manual-QA entry (url "manual-qa:<id>")
+    a link embedded in its text; "" if there is none."""
+    url = hit.url or hit.source or ""
+    if url.startswith("http"):
+        return url
+    m = _MARKDOWN_LINK.search(hit.text or "")
+    return m.group(1) if m else ""
+
+
+def best_source_url(answer: str, hits: list[SourceHit]) -> str:
+    """URL of the hit the answer most likely came from (weighted answer_support, rank
+    order breaks ties); hits without a citable URL are skipped. "" if none."""
+    candidates = [(h, _citable_url(h)) for h in hits]
+    candidates = [(h, u) for h, u in candidates if u]
+    if not candidates or not answer:
+        return ""
+    freq = document_frequencies([h.text for h in hits])
+    scored = [(round(answer_support(answer, h.text, freq, len(hits)), 1), -i, u)
+              for i, (h, u) in enumerate(candidates)]
+    support, _, url = max(scored)
+    return url if support > 0 else ""
+
+
+def support_ratio(sentence: str, support: str) -> float:
+    support_words = {_stem(w) for w in _WORD.findall(support)}
+    words = [_stem(w) for w in _WORD.findall(sentence) if w.lower() not in _STOPWORDS]
+    if not words:
+        return 1.0
+    return sum(1 for w in words if w in support_words) / len(words)
+
+
+def unsupported_facts(sentence: str, support: str) -> list[str]:
+    low = support.lower()
+    facts = (f.rstrip(".,/:-") for f in _FACT_TOKEN.findall(sentence))
+    return [f for f in facts if f and f.lower() not in low]
+
+
+def grounded_text(text: str, support: str, max_sentences: int = 3, dropped: list[str] | None = None) -> str:
+    """The sentences of `text` that pass the guard above (at most max_sentences), joined.
+    Removed sentences are appended to `dropped` when it is given."""
+    kept: list[str] = []
+    dropped = dropped if dropped is not None else []
+    # labels the model sometimes writes ("Semester: Wi Explanation: The module ...")
+    text = re.sub(r"(?<![.!?])\s+(?:Explanation|Reason)\s*:\s*", ". ", " ".join(text.split()))
+    text = re.sub(r"\s*\b(?:Explanation|Reason|Direct answer)\s*:\s*", " ", text).strip()
+    for sentence in _SENTENCE_BOUNDARY.split(text):
+        sentence = re.sub(r"^(?:Q|A|Answer)\s*:\s*", "", sentence).strip()
+        if not sentence or sentence.endswith("?") or sentence in kept:
+            continue
+        facts = unsupported_facts(sentence, support)
+        ratio = support_ratio(sentence, support)
+        if not facts and _NOT_COVERED_STATEMENT.search(sentence):
+            ratio = 1.0     # "the sources do not specify the amount" adds no fact - keep it
+        if facts or ratio < MIN_SUPPORT:
+            logger.info("Dropping ungrounded sentence (facts not in context: %s, support %.2f): %r",
+                        facts, ratio, sentence)
+            dropped.append(sentence)
+            continue
+        kept.append(sentence)
+        if len(kept) == max_sentences:
+            break
+    return " ".join(kept)
+
+
+_LIST_MARKER = re.compile(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+")
+
+
+def grounded_lines(text: str, support: str, dropped: list[str] | None = None) -> str:
+    """Like grounded_text, but keeps the answer's line structure: every line (with its
+    "- " / "1. " marker) keeps only its grounded sentences; emptied lines disappear."""
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            if out and out[-1] != "":
+                out.append("")
+            continue
+        marker = m.group(0) if (m := _LIST_MARKER.match(line)) else ""
+        kept = grounded_text(line[len(marker):], support, max_sentences=50, dropped=dropped)
+        if kept:
+            out.append(marker + kept)
+    return "\n".join(out).strip()
+
+
+# --- assembling the multi-part answer ------------------------------------------------------
+GENERAL_INFO_FALLBACK = "Each of your questions is answered separately below, based only on the University of Trier sources."
+NEXT_STEPS_FALLBACK = "For anything not covered above, please contact the responsible office or your programme coordinator directly."
+_HEADING_PREFIX = re.compile(r"^(?:my\s+)?questions?\s+(?:about|regarding|on|concerning)\s+(?:my\s+)?", re.IGNORECASE)
+
+
+def regarding_heading(heading: str) -> str:
+    """'Questions about my late arrival' -> 'Regarding your late arrival'."""
+    rest = _HEADING_PREFIX.sub("", heading).strip()
+    if rest != heading.strip():
+        return f"Regarding your {rest}"
+    return f"Regarding: {heading.strip()}"
+
+
+def _parse_titles(reply: str, labels: list[str]) -> dict[str, str]:
+    titles = {}
+    for line in reply.splitlines():
+        m = re.match(r"^\s*(\d{1,2})\s*[:.)-]\s*(.+?)\s*$", line)
+        if m and m.group(1) in labels:
+            title = m.group(2).strip().strip("*\"'").rstrip(".")
+            if 1 <= len(title.split()) <= 8:
+                titles[m.group(1)] = title
+    return titles
+
+
+def _fallback_title(text: str) -> str:
+    first = re.split(r"(?<=\?)\s", text, maxsplit=1)[0]
+    return first if len(first) <= 80 else first[:77].rsplit(" ", 1)[0] + "..."
+
+
+# --- stage 2: retrieval per sub-question -------------------------------------------------
+# Names in a sub-question ("Applied Linguistics", "Machine Learning for NLU", "Elective
+# Modules"): runs of capitalized words, joined by lower-case "for/of/and/in". A leading
+# question word ("In", "For", "Can", ...) is not part of the name.
+_NAME = re.compile(r"\b[A-Z][\w.-]+(?:\s+(?:(?:for|of|and|in|the)\s+)?[A-Z][\w.-]+)+")
+_LEADING_QUESTION_WORDS = {"in", "for", "is", "are", "can", "could", "does", "do", "would", "will",
+                           "what", "which", "who", "when", "where", "how", "the", "if", "so"}
+
+
+def name_bigrams(question: str) -> list[str]:
+    """Two consecutive capitalized words of every name in the question, e.g.
+    'Applied Linguistics', 'Machine Learning', 'Computer Science', 'Elective Modules'."""
+    bigrams = []
+    for match in _NAME.finditer(question):
+        words = match.group(0).split()
+        while words and words[0].lower() in _LEADING_QUESTION_WORDS:
+            words.pop(0)
+        bigrams += [f"{a} {b}" for a, b in zip(words, words[1:]) if a[0].isupper() and b[0].isupper()]
+    return bigrams
+
+
+def focus_hits(question: str, hits: list[SourceHit]) -> list[SourceHit]:
+    """If the sub-question names something and some retrieved chunks mention that name,
+    only those chunks are kept. Observed 2026-10-06: for "In which semester is Applied
+    Linguistics usually offered?" the context also held an FAQ chunk about application
+    periods, and the model answered "For English taught programs, the application period
+    starts ... in the winter semester. Therefore, Applied Linguistics (P) is usually
+    offered in the winter semester." - copied words (so grounded), but the wrong reason
+    and even "German" turned into "English". With only the study-plan chunk ("Applied
+    Linguistics (P) ... Sem.: Wi") that cannot happen. No chunk with the name -> all kept."""
+    names = [n.lower() for n in name_bigrams(question)]
+    if not names:
+        return hits
+    focused = [h for h in hits if any(n in h.text.lower() for n in names)]
+    return focused or hits
+
+
+def retrieve_contexts(
+    sub_questions: list[SubQuestion],
+    retrieve_fn: Callable[[str, int], list[SourceHit]],
+    k: int,
+    max_sub_questions: int,
+    fallback_hits: list[SourceHit] = (),
+) -> None:
+    """Q_i -> retrieval -> context_i. Sub-questions beyond max_sub_questions share
+    fallback_hits (the whole-question retrieval) instead of getting their own pass."""
+    for i, sq in enumerate(sub_questions):
+        hits = list(retrieve_fn(sq.text, k)) if i < max_sub_questions else list(fallback_hits)
+        sq.hits = focus_hits(sq.text, hits)
+        logger.info("[multipart 2/5] Q%s: %d chunk(s)%s - %r", sq.label, len(sq.hits),
+                    f" (focused from {len(hits)} on {name_bigrams(sq.text)})" if len(sq.hits) < len(hits) else "",
+                    sq.text)
+
+
+# --- stage 3: one answer per sub-question ---------------------------------------------------
+def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str]) -> None:
+    """context_i -> answer_i, one model call each. No context -> no call at all."""
+    for sq in sub_questions:
+        if not sq.hits:
+            sq.raw_answer = ""
+            continue
+        reply = chat(build_subquestion_prompt(sq.text, sq.hits)).strip()
+        sq.raw_answer = "" if SUBQUESTION_NOT_ANSWERED in reply else reply
+        logger.info("[multipart 3/5] Q%s raw answer: %r", sq.label, sq.raw_answer or SUBQUESTION_NOT_ANSWERED)
+
+
+# --- stage 4: grounding validation -----------------------------------------------------------
+def validate_grounding(sub_questions: list[SubQuestion]) -> None:
+    """answer_i is checked sentence by sentence against context_i (grounded_text)."""
+    for sq in sub_questions:
+        sq.dropped = []
+        grounded = grounded_text(sq.raw_answer, sq.context, dropped=sq.dropped) if sq.raw_answer else ""
+        sq.answer = grounded or NOT_COVERED_TEXT
+        logger.info("[multipart 4/5] Q%s: %s, %d sentence(s) dropped", sq.label,
+                    "grounded" if grounded else "NOT COVERED", len(sq.dropped))
+
+
+# --- stage 5: deterministic final assembly ---------------------------------------------------
+def assemble_answer(preface: str, sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str]) -> str:
+    """Fixed layout, built in code. The three small generated parts are validated too:
+    titles (2-8 words, else the sub-question itself), General information (only what
+    the user's own message says) and Next steps (only what the validated answers say)."""
+    labels = [sq.label for sq in sub_questions]
+    titles = _parse_titles(chat(build_titles_prompt([(sq.label, sq.text) for sq in sub_questions])), labels)
+
+    general = ""
+    if preface:
+        general = grounded_text(chat(build_general_info_prompt(preface)), preface, max_sentences=2)
+
+    covered = "\n".join(sq.answer for sq in sub_questions if sq.answer != NOT_COVERED_TEXT)
+    next_steps = ""
+    if covered:
+        reply = chat(build_next_steps_prompt(covered)).strip()
+        if reply.upper() != "NONE":
+            next_steps = grounded_text(reply, covered, max_sentences=2)
+
+    parts = ["General information\n" + (general or GENERAL_INFO_FALLBACK)]
+    current_heading = None
+    for sq in sub_questions:
+        if sq.heading and sq.heading != current_heading:
+            current_heading = sq.heading
+            parts.append(regarding_heading(sq.heading))
+        title = titles.get(sq.label) or _fallback_title(sq.text)
+        # each item cites the chunk ITS answer came from (not one link for the whole reply)
+        sq.source_url = best_source_url(sq.answer, sq.hits) if sq.answer != NOT_COVERED_TEXT else ""
+        source_line = f"\nSource: {sq.source_url}" if sq.source_url else ""
+        parts.append(f"{sq.label}. {title}\n{sq.answer}{source_line}")
+    parts.append("Next steps\n" + (next_steps or NEXT_STEPS_FALLBACK))
+    logger.info("[multipart 5/5] assembled %d item(s), %d not covered", len(sub_questions),
+                sum(1 for sq in sub_questions if sq.answer == NOT_COVERED_TEXT))
+    return "\n\n".join(parts)
+
+
+# --- the whole flow -------------------------------------------------------------------------
+def answer_multipart(preface: str, sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str]) -> str:
+    """Stages 3-5 for sub-questions whose contexts are already retrieved."""
+    generate_answers(sub_questions, chat)
+    validate_grounding(sub_questions)
+    return assemble_answer(preface, sub_questions, chat)
+
+
+def run_multipart_pipeline(
+    question: str,
+    retrieve_fn: Callable[[str, int], list[SourceHit]],
+    chat: Callable[[ChatPrompt], str],
+    k: int,
+    max_sub_questions: int,
+    fallback_hits: list[SourceHit] = (),
+) -> tuple[str, list[SubQuestion]] | None:
+    """All five stages. Returns None when the message is not multi-part (fewer than two
+    sub-questions), so the caller uses the normal single-question path."""
+    preface, sub_questions = decompose_question(question)
+    if not is_multipart(sub_questions):
+        return None
+    logger.info("[multipart 1/5] %d sub-question(s): %s", len(sub_questions),
+                [f"{sq.label}: {sq.text}" for sq in sub_questions])
+    retrieve_contexts(sub_questions, retrieve_fn, k, max_sub_questions, fallback_hits)
+    return answer_multipart(preface, sub_questions, chat), sub_questions

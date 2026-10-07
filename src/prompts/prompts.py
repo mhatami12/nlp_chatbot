@@ -5,6 +5,9 @@ from src.api.schemas import SourceHit
 
 logger = logging.getLogger(__name__)
 
+# The model's reply when the context does not answer the question at all.
+SUBQUESTION_NOT_ANSWERED = "NOT_ANSWERED"
+
 
 @dataclass
 class ChatPrompt:
@@ -19,6 +22,8 @@ class ChatPrompt:
 
 
 def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
+    """Single-question prompt. Multi-part questions are answered item by item with the
+    build_*_prompt functions below (see src/retrieval/multipart.py)."""
     logger.info("Building prompt from %d hit(s)", len(hits))
     context = "\n".join(f"- {hit.text}" for hit in hits)
     system = (
@@ -33,17 +38,16 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
         "Respond with complete, coherent sentences and include all relevant information from the context — "
         "this includes procedural steps, caveats, and contact/referral instructions, not only numeric "
         "requirements like deadlines or fees.\n"
+        "Answer the question directly in normal sentences. Use a list (one item per line starting with '- ') only when the answer itself is a list of separate items or steps, such as several modules, documents or application steps; never turn ordinary sentences into a list. "
+        "Keep every number, date, name, fee and credit value exactly as written in the context.\n"
         "The context below is ordered with the single best-matching entry first. You MUST check every "
         "other provided context entry for directly relevant additional information and include it in your "
         "answer, not just the first entry — do not silently ignore relevant details just because they come "
         "from a different entry. Keep each entry's facts clearly attributed to its own scenario rather than "
-        "blending them (e.g. write 'If you are already enrolled and later than expected due to a visa "
-        "delay, note that...' rather than merging it into the enrolled scenario's policy as if it were the "
-        "same rule). For example: if one entry says a formal process isn't available, and another entry in "
-        "the context mentions a specific grace period or timeframe relevant to arriving late, mention that "
-        "timeframe too, explicitly labeled as applying to the related-but-different scenario of physically "
-        "arriving late rather than formally requesting late-arrival status.\n"
-        "If the context does not contain the exact answer, say that explicitly and do not guess.\n"
+        "blending different scenarios into one rule.\n"
+        "If the context does not contain the answer to the question at all, reply with exactly: "
+        f"{SUBQUESTION_NOT_ANSWERED}\n"
+        "If it contains only part of the answer, give that part and say explicitly what the context does not cover; do not guess.\n"
         "If the user asks for an amount, fee, or price and the context does not include a numeric value, say that the available sources do not specify the amount.\n"
         "You are an AI assistant, not a human. Never claim to be a staff member, advisor, or employee, "
         "and never invent a human identity or backstory that isn't explicitly stated in the context — "
@@ -68,3 +72,62 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
     prompt = ChatPrompt(system=system, user=question)
     logger.info("Full prompt sent to model:\n%s", prompt.as_text())
     return prompt
+
+
+# ---------------------------------------------------------------------------------
+# Multi-part questions (see src/retrieval/multipart.py). Every sub-question is
+# answered in its OWN short call that only sees the chunks retrieved for it, and the
+# layout (General information / Regarding ... / numbered items / Next steps) is put
+# together in code - a 3B model given all sub-questions and all chunks at once mixed
+# the contexts up and filled gaps with invented answers.
+# ---------------------------------------------------------------------------------
+
+
+
+def build_subquestion_prompt(sub_question: str, hits: list[SourceHit]) -> ChatPrompt:
+    context = "\n".join(f"- {hit.text}" for hit in hits)
+    system = (
+        "You answer ONE question for a student of the University of Trier, using ONLY the context "
+        "below. First check whether the context directly answers THIS question. A context entry "
+        "that is only about a related topic (for example exam registration when the question is "
+        "about lecture recordings, or a different study programme) does NOT answer it.\n"
+        f"If the context does not directly answer the question, reply with exactly: "
+        f"{SUBQUESTION_NOT_ANSWERED}\n"
+        "Otherwise reply with at most two sentences: first the direct answer, then at most one "
+        "short explanation. Copy the relevant wording from the context as closely as possible, "
+        "and keep every number, date, name, fee and credit value exactly as written there. Do not "
+        "add anything that is not in the context, do not repeat questions from the context, and "
+        "do not use Markdown or labels such as 'Answer:' or 'Explanation:'.\n"
+        f"Context:\n{context}"
+    )
+    return ChatPrompt(system=system, user=sub_question)
+
+
+def build_titles_prompt(sub_questions: list[tuple[str, str]]) -> ChatPrompt:
+    numbered = "\n".join(f"{label}. {text}" for label, text in sub_questions)
+    system = (
+        "For each numbered question, write a short title of 2 to 6 words that names its topic, "
+        "for example 'Online participation / lecture recordings' or 'Exam registration'. "
+        "Reply with one line per question in the form '<number>: <title>' and nothing else. "
+        "Do not answer the questions."
+    )
+    return ChatPrompt(system=system, user=numbered)
+
+
+def build_general_info_prompt(preface: str) -> ChatPrompt:
+    system = (
+        "Restate, in one or two sentences, the situation the user describes in their message, "
+        "addressing them as 'you' (e.g. 'You are an admitted ... student ...'). Only use what the "
+        "message says. Do not answer any question, give no advice and add no facts."
+    )
+    return ChatPrompt(system=system, user=preface)
+
+
+def build_next_steps_prompt(answers: str) -> ChatPrompt:
+    system = (
+        "Below are answers that were given to a student. Write one or two short, action-oriented "
+        "sentences telling the student what to do next. Only mention offices, people, documents "
+        "and deadlines that appear in these answers, copied exactly; add nothing else. If the "
+        "answers mention no concrete action, reply with exactly: NONE"
+    )
+    return ChatPrompt(system=system, user=answers)
