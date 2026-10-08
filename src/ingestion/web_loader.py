@@ -9,6 +9,8 @@ import requests
 import yaml
 from bs4 import BeautifulSoup
 
+from src.ingestion.structured_html import applies_to as _structured_html_applies
+
 from src.config import settings
 
 logger = logging.getLogger(__name__)
@@ -346,6 +348,10 @@ def _parse_response(
         "url": url,
         "seed_url": target.seed_url or url,
     }
+    if not is_pdf and _structured_html_applies(url):
+        # Raw HTML for src/ingestion/structured_html.py (section-aware chunking of
+        # uni-trier.de pages). In memory only - never stored in ChromaDB.
+        doc["html_bytes"] = response.content
     if is_pdf:
         # Raw bytes for src/ingestion/structured_pdf.py (verified structure-aware chunking
         # for a few table PDFs). In memory only - never stored in ChromaDB.

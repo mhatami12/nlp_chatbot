@@ -47,3 +47,6 @@ sources:
   - url: https://www.uni-trier.de/en/studium/zielgruppen/studienbewerber/-innen/international-applicants/evaluation-fee-for-international-students
     category: tuition
     label: Evaluation fee information
+  - url: https://www.uni-trier.de/fileadmin/international/international/2_Incomings/2_Austauschstudierende/Trier_University_-_German_as_a_Foreign_Language_courses-_Stand_2024_12.pdf
+    category: programs
+    label: German as a Foreign Language courses (Language Center)

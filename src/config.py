@@ -49,8 +49,20 @@ class Settings(BaseSettings):
     # to choose from - wider than the final context size so reranking has real
     # material to work with, not just re-sorting an already-narrow top-k.
     rerank_candidate_pool_size: int = 25
+    # Multi-part questions (2+ numbered sub-questions, see src/retrieval/multipart.py):
+    # each sub-question gets its own retrieval pass with this many chunks, instead of
+    # all sub-questions sharing one pass of default_k chunks. Longer questions are
+    # capped at multipart_max_subquestions passes (the rest are answered from the
+    # general, whole-question context only).
+    multipart_k_per_subquestion: int = 3
+    multipart_max_subquestions: int = 10
     hf_model_repo: str = "Qwen/Qwen2.5-3B-Instruct"
     device: str = "auto"
+    # Optional device_map for the generator only (embeddings and reranker keep `device`).
+    # "auto" lets transformers/accelerate split the model across all visible GPUs - needed
+    # on the shared server when no single free GPU fits the 7B model (e.g. two free 11 GB
+    # RTX 2080 Ti: CUDA_VISIBLE_DEVICES=1,2 CHATBOT_LLM_DEVICE_MAP=auto ./start.sh).
+    llm_device_map: str | None = None
     max_new_tokens: int = 512
     # 1.05 matches Qwen2.5-Instruct's own published generation_config.json default.
     # Higher values (e.g. 1.15) combined with greedy decoding (do_sample=False below)

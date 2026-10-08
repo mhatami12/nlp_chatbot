@@ -7,6 +7,7 @@ from src.api.deps import DeviceSession, get_device_and_session
 from src.api.schemas import AskRequest, AskResponse, PrimarySource
 from src.config import settings
 from src.ingestion.ingestion import ensure_ingested
+from src.retrieval.multipart import answer_support, document_frequencies
 from src.retrieval.retrieval import EmptyCollectionError, answer_question
 from src.services.db import ensure_session, insert_message
 from src.services.gpa_conversion import try_answer_gpa_conversion
@@ -30,7 +31,10 @@ def _extract_markdown_link_url(text: str) -> str | None:
     return match.group(1) if match else None
 
 
-def _score_primary_source_candidate(source, categories_used: list[str], question: str) -> tuple[int, int, int, float]:
+def _score_primary_source_candidate(
+    source, categories_used: list[str], question: str, answer: str = "",
+    doc_freq: dict[str, int] | None = None, n_sources: int = 0,
+) -> tuple[int, int, float, int, float]:
     text = source.text or ""
     source_url = source.url or source.source or ""
     category_match = 1 if source.category in categories_used else 0
@@ -38,9 +42,17 @@ def _score_primary_source_candidate(source, categories_used: list[str], question
     amount_match = 1 if amount_question and (AMOUNT_VALUE_PATTERN.search(text) or "fee" in source_url.lower()) else 0
     text_amount_match = 1 if amount_question and AMOUNT_VALUE_PATTERN.search(text) else 0
 
+    # How much of the generated answer this chunk actually contains (the same measure
+    # as the grounding validation). Without it the link was simply the rank-#1
+    # retrieved chunk, which is not always the chunk the answer came from - e.g.
+    # "Applied Linguistics (P) is usually offered in the winter semester (Wi)." came
+    # from the study-plan chunk, but an FAQ chunk about application periods was #1 and
+    # became the link. Rounded so near-ties still fall through to the rerank score.
+    support = round(answer_support(answer, text, doc_freq or {}, n_sources), 1) if answer else 0.0
     return (
         text_amount_match,
         amount_match,
+        support,
         category_match,
         # source.distance holds the CrossEncoder relevance score by the time it
         # reaches this response layer (see _node_to_source_hit in retrieval.py) -
@@ -56,12 +68,16 @@ def _select_primary_source(result, question: str) -> PrimarySource | None:
     best_score = None
     seen_urls: set[str] = set()
 
+    doc_freq = document_frequencies([source.text or "" for source in result.sources])
+
     for source in result.sources:
         source_url = source.url or source.source
         if not source_url or source_url in seen_urls:
             continue
         seen_urls.add(source_url)
-        score = _score_primary_source_candidate(source, result.categories_used, question)
+        score = _score_primary_source_candidate(
+            source, result.categories_used, question, result.answer, doc_freq, len(result.sources)
+        )
         if best_score is None or score > best_score:
             best_score = score
             best_source = source

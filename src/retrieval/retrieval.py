@@ -41,7 +41,16 @@ from src.api.schemas import SourceHit
 from src.chunking.chunking import extract_mandatory_module_entries
 from src.config import settings
 from src.llm.model_provider import _resolve_device
-from src.prompts.prompts import build_prompt
+from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, ChatPrompt, build_prompt
+from src.retrieval.multipart import (
+    NOT_COVERED_TEXT,
+    answer_multipart,
+    decompose_question,
+    grounded_lines,
+    is_multipart,
+    merge_hits,
+    retrieve_contexts,
+)
 from src.retrieval.postprocessors import (
     VECTOR_DISTANCE_METADATA_KEY,
     CategoryFilterPostprocessor,
@@ -247,6 +256,41 @@ def _extract_amount_mentions(hits: list[SourceHit]) -> list[str]:
     return mentions
 
 
+
+# The sentence-level guards below drop whole sentences. They used to re-join the kept
+# sentences with " ", which also turned every line break of the answer into a space -
+# so a correctly formatted bulleted / structured answer reached the UI as one line.
+# These two helpers keep each original separator (the one with the most line breaks
+# wins when a dropped sentence sat between two kept ones).
+_SENTENCE_SPLIT = re.compile(r"((?<=[.!?])\s+)")
+
+
+def _split_keeping_separators(text: str, pattern: re.Pattern = _SENTENCE_SPLIT) -> list[tuple[str, str]]:
+    """[(separator_before, segment), ...]; `pattern` must capture the separator."""
+    pieces = pattern.split(text)
+    return list(zip([""] + pieces[1::2], pieces[0::2]))
+
+
+def _join_kept(items: list[tuple[str, str, bool]]) -> str:
+    """items: (separator_before, segment, keep). Returns the kept segments, re-joined."""
+    out, carry = "", ""
+    # (newlines, length): on a tie in newlines, " " must win over "" - otherwise the
+    # space after every sentence is lost ("semester.Due to ...").
+    def strongest(a: str, b: str) -> str:
+        return max(a, b, key=lambda x: (x.count("\n"), len(x)))
+
+    for sep, segment, keep in items:
+        carry = strongest(carry, sep)
+        if not segment.strip():
+            continue
+        if keep:
+            out += (carry if out else "") + segment
+            carry = ""
+    return out
+
+_ECTS_SEGMENT_SPLIT = re.compile(r"(\n\s*\n+|(?<=[.!?])\s+)")
+
+
 def _strip_fabricated_amounts(hits: list[SourceHit], answer: str) -> str:
     """Deletes any sentence in the answer that states a specific currency amount not
     found anywhere in the retrieved context - observed failure mode: the model
@@ -264,20 +308,19 @@ def _strip_fabricated_amounts(hits: list[SourceHit], answer: str) -> str:
     if not genuine_digit_values:
         return answer
 
-    sentences = re.split(r"(?<=[.!?])\s+", answer.strip())
-    kept = []
-    for sentence in sentences:
+    items = []
+    for sep, sentence in _split_keeping_separators(answer.strip()):
         amount_matches = AMOUNT_VALUE_PATTERN.findall(sentence)
-        if amount_matches and not any(
+        keep = not (amount_matches and not any(
             _normalize_amount_digits(match) in genuine_digit_values for match in amount_matches
-        ):
+        ))
+        if not keep:
             logger.info("Dropping sentence with fabricated amount not found in context: %r", sentence)
-            continue
-        kept.append(sentence)
+        items.append((sep, sentence, keep))
 
-    if not kept:
+    if not any(keep for _, _, keep in items):
         return answer
-    return " ".join(kept)
+    return _join_kept(items)
 
 
 _LATEX_MARKER_PATTERN = re.compile(r"\\\[|\\frac|\\text\{")
@@ -329,22 +372,24 @@ def _strip_fabricated_ects_conversion(answer: str) -> str:
     Fails safe: if every segment would be removed, returns the answer unchanged rather
     than returning an empty string.
     """
-    segments = [s for s in re.split(r"\n\s*\n+|(?<=[.!?])\s+", answer.strip()) if s.strip()]
-    kept = []
+    items = []
     conversion_seen = False
-    for segment in segments:
-        if _is_fabricated_conversion_segment(segment):
+    for sep, segment in _split_keeping_separators(answer.strip(), _ECTS_SEGMENT_SPLIT):
+        keep = True
+        if not segment.strip():
+            pass
+        elif _is_fabricated_conversion_segment(segment):
             conversion_seen = True
+            keep = False
             logger.info("Dropping fabricated ECTS<->LP conversion segment: %r", segment)
-            continue
-        if conversion_seen and _ECTS_WORD_PATTERN.search(segment):
+        elif conversion_seen and _ECTS_WORD_PATTERN.search(segment):
+            keep = False
             logger.info("Dropping ECTS conclusion downstream of fabricated conversion: %r", segment)
-            continue
-        kept.append(segment)
+        items.append((sep, segment, keep))
 
-    if not kept:
+    if not any(keep and segment.strip() for _, segment, keep in items):
         return answer
-    return " ".join(kept)
+    return _join_kept(items)
 
 
 _FALSE_ACKNOWLEDGMENT_PATTERN = re.compile(
@@ -393,17 +438,16 @@ def _strip_false_acknowledgment_of_user_details(answer: str, question: str) -> s
     Fails safe: if every sentence would be removed, returns the answer unchanged rather
     than returning an empty string.
     """
-    sentences = re.split(r"(?<=[.!?])\s+", answer.strip())
-    kept = []
-    for sentence in sentences:
-        if _sentence_falsely_acknowledges_user_detail(sentence, question):
+    items = []
+    for sep, sentence in _split_keeping_separators(answer.strip()):
+        keep = not _sentence_falsely_acknowledges_user_detail(sentence, question)
+        if not keep:
             logger.info("Dropping false acknowledgment-of-user-detail sentence: %r", sentence)
-            continue
-        kept.append(sentence)
+        items.append((sep, sentence, keep))
 
-    if not kept:
+    if not any(keep for _, _, keep in items):
         return answer
-    return " ".join(kept)
+    return _join_kept(items)
 
 
 MANDATORY_MODULES_QUESTION_PATTERN = re.compile(
@@ -487,7 +531,7 @@ def _ensure_related_entry_facts_included(answer: str, hits: list[SourceHit]) -> 
         return answer
 
     return (
-        f"{answer.rstrip()} "
+        f"{answer.rstrip()}\n\n"
         "Note: that specific policy is about formally applying for late-arrival status "
         "after enrollment. If you are instead referring to simply arriving a little "
         "later than the semester start, a related but different situation applies: "
@@ -715,6 +759,15 @@ def retrieve(
     return hits, categories_used
 
 
+def _chat(prompt: ChatPrompt) -> str:
+    messages = [
+        ChatMessage(role=MessageRole.SYSTEM, content=prompt.system),
+        ChatMessage(role=MessageRole.USER, content=prompt.user),
+    ]
+    response = Settings.llm.chat(messages)
+    return (response.message.content or "").strip()
+
+
 def answer_question(collection: "chromadb.Collection", question: str, k: int | None = None) -> AnswerResult:
     """Orchestrates a full retrieval pass: validate -> hybrid retrieve (widened
     pool -> CrossEncoder rerank -> category filter + distance threshold, see
@@ -727,6 +780,25 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
         raise EmptyCollectionError("Collection is empty and automatic ingestion did not populate it.")
 
     hits, categories_used = retrieve(collection, question, k)
+
+    # Multi-part message (see src/retrieval/multipart.py for the whole flow):
+    # stage 1 decomposition + stage 2 one retrieval pass per sub-question happen here,
+    # so the empty-context short circuit below still applies before any model call.
+    preface, sub_questions = decompose_question(question)
+    if is_multipart(sub_questions):
+        general_hits = hits
+        retrieve_contexts(
+            sub_questions,
+            lambda sub_question, sub_k: retrieve(collection, sub_question, sub_k)[0],
+            settings.multipart_k_per_subquestion,
+            settings.multipart_max_subquestions,
+            fallback_hits=general_hits,
+        )
+        # the situation described before the questions (visa delay, planned modules, ...)
+        preface_hits = retrieve(collection, preface, settings.multipart_k_per_subquestion)[0] if preface else []
+        hits = merge_hits(sub_questions, list(general_hits) + list(preface_hits))
+    else:
+        sub_questions = []
 
     if not hits:
         logger.info(
@@ -741,22 +813,48 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
             categories_used=categories_used,
         )
 
-    chat_prompt = build_prompt(question, hits)
-    messages = [
-        ChatMessage(role=MessageRole.SYSTEM, content=chat_prompt.system),
-        ChatMessage(role=MessageRole.USER, content=chat_prompt.user),
-    ]
-    response = Settings.llm.chat(messages)
-    answer = (response.message.content or "").strip()
-    answer = _strip_fabricated_amounts(hits, answer)
-    answer = _strip_fabricated_ects_conversion(answer)
-    answer = _strip_false_acknowledgment_of_user_details(answer, question)
-    answer = _ensure_mandatory_module_list_complete(question, hits, answer)
-    answer = _ensure_related_entry_facts_included(answer, hits)
+    if sub_questions:
+        # Stages 3-5: one answer per sub-question, grounding validation, deterministic
+        # final assembly (see src/retrieval/multipart.py).
+        prompts_sent: list[ChatPrompt] = []
+
+        def chat(prompt: ChatPrompt) -> str:
+            prompts_sent.append(prompt)
+            return _chat(prompt)
+
+        answer = answer_multipart(preface, sub_questions, chat, preface_hits)
+        answer = _strip_fabricated_amounts(hits, answer)
+        answer = _strip_fabricated_ects_conversion(answer)
+        answer = _strip_false_acknowledgment_of_user_details(answer, question)
+        # The mandatory-module guard rebuilds the WHOLE answer, so it only runs for single
+        # questions; the grace-period guard checks the whole-question rank-#1 hit.
+        answer = _ensure_related_entry_facts_included(answer, general_hits)
+        prompt_text = "\n\n".join(p.as_text() for p in prompts_sent)
+    else:
+        # Same flow with a single question: Q -> retrieval -> context -> answer ->
+        # grounding validation (every sentence checked against the context; lists keep
+        # their lines). Nothing grounded left -> NOT_COVERED_TEXT instead of a guess.
+        chat_prompt = build_prompt(question, hits)
+        raw_answer = _chat(chat_prompt)
+        dropped: list[str] = []
+        answer = (
+            ""
+            if SUBQUESTION_NOT_ANSWERED in raw_answer
+            else grounded_lines(raw_answer, "\n".join(hit.text for hit in hits), dropped=dropped)
+        )
+        logger.info("Grounding validation: %d sentence(s) dropped%s", len(dropped),
+                    "" if answer else " - nothing grounded left, answering NOT_COVERED_TEXT")
+        answer = answer or NOT_COVERED_TEXT
+        answer = _strip_fabricated_amounts(hits, answer)
+        answer = _strip_fabricated_ects_conversion(answer)
+        answer = _strip_false_acknowledgment_of_user_details(answer, question)
+        answer = _ensure_mandatory_module_list_complete(question, hits, answer)
+        answer = _ensure_related_entry_facts_included(answer, hits)
+        prompt_text = chat_prompt.as_text()
 
     return AnswerResult(
         answer=answer,
-        prompt=chat_prompt.as_text(),
+        prompt=prompt_text,
         sources=hits,
         categories_used=categories_used,
     )

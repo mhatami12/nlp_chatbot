@@ -81,3 +81,384 @@ def test_ensure_mandatory_module_list_complete_leaves_answer_alone_when_context_
     )
 
     assert result == answer
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in text.split() if w != "-"]
+
+
+# --- line breaks survive the sentence-dropping guards -------------------------------
+from src.retrieval.retrieval import (  # noqa: E402
+    _strip_false_acknowledgment_of_user_details,
+    _strip_fabricated_ects_conversion,
+)
+
+
+def test_sentence_guards_keep_line_breaks_of_a_formatted_answer():
+    # Before: the guards re-joined sentences with " ", so a bulleted answer reached
+    # the UI as a single line.
+    answer = "- The programme has 120 LP.\n- It starts in the winter semester.\n\nNext steps\nApply online."
+    assert _strip_fabricated_ects_conversion(answer) == answer
+    assert _strip_false_acknowledgment_of_user_details(answer, "How many LP?") == answer
+
+
+def test_ects_guard_drops_conversion_but_keeps_line_breaks():
+    answer = "- The programme has 120 LP.\n- Since 1 LP equals 6 ECTS, that is 720 ECTS.\n- It starts in winter."
+    result = _strip_fabricated_ects_conversion(answer)
+    assert "720" not in result
+    assert result == "- The programme has 120 LP.\n- It starts in winter."
+
+
+# --- multi-part questions ----------------------------------------------------------
+from src.retrieval.multipart import (  # noqa: E402
+    NOT_COVERED_TEXT,
+    SubQuestion,
+    answer_multipart,
+    grounded_text,
+    regarding_heading,
+    split_sub_questions,
+)
+from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED  # noqa: E402
+
+STUDENT_EMAIL = (
+    "I am an admitted MSc student. Questions about my late arrival: 1. Is it possible to follow "
+    "these modules online? 2. Can I still register for the exams? Questions about my study plan: "
+    "3. In which semester is Applied Linguistics usually offered?"
+)
+
+
+def test_split_sub_questions_finds_numbered_items_and_group_headings():
+    preface, subs = split_sub_questions(STUDENT_EMAIL)
+    assert preface == "I am an admitted MSc student."
+    assert [(s.label, s.text, s.heading) for s in subs] == [
+        ("1", "Is it possible to follow these modules online?", "Questions about my late arrival"),
+        ("2", "Can I still register for the exams?", "Questions about my late arrival"),
+        ("3", "In which semester is Applied Linguistics usually offered?", "Questions about my study plan"),
+    ]
+
+
+def test_split_sub_questions_single_question_is_not_multipart():
+    _, subs = split_sub_questions("How many LP does the programme have?")
+    assert len(subs) == 1
+
+
+def test_regarding_heading():
+    assert regarding_heading("Questions about my late arrival") == "Regarding your late arrival"
+    assert regarding_heading("Housing") == "Regarding: Housing"
+
+
+# Real context / answers from the 7-part test question of 2026-10-05.
+ALM_CONTEXT = (
+    "In their third semester ALM students also take one linguistics seminar with a focus on language "
+    "and media or on contemporary global varieties of English. study M.A. Anglophone Literatures and Media"
+)
+PORTA_CONTEXT = (
+    "Q: I missed the PORTA registration deadline for my courses because I arrived late - what can I do?\n"
+    "A: If you arrive within a reasonable timeframe (generally up to about three weeks after the start "
+    "of the lecture period), the programme can manually register you for the core module and its "
+    "associated courses. Contact the study advisor with your Matrikelnummer once you have arrived and "
+    "received your credentials."
+)
+
+
+def test_grounded_text_drops_an_invented_semester():
+    assert grounded_text("Applied Linguistics is usually offered in the second semester.", ALM_CONTEXT) == ""
+
+
+def test_grounded_text_drops_invented_content_but_keeps_copied_sentences():
+    reply = (
+        "Contact the study advisor with your Matrikelnummer once you have arrived and received your "
+        "credentials. They can assist you in completing the attendance or presentation requirements."
+    )
+    assert grounded_text(reply, PORTA_CONTEXT) == (
+        "Contact the study advisor with your Matrikelnummer once you have arrived and received your credentials."
+    )
+
+
+def test_grounded_text_drops_pasted_faq_questions():
+    reply = "Subsequent registration is not possible. When and where do I find out the result of an exam?"
+    support = "No. Subsequent registration is not possible. When and where do I find out the result of an exam?"
+    assert grounded_text(reply, support) == "Subsequent registration is not possible."
+
+
+def _hit(text):
+    return SourceHit(text=text, source="s", distance=0.1)
+
+
+def test_answer_multipart_builds_the_layout_and_never_answers_without_context():
+    _, subs = split_sub_questions(STUDENT_EMAIL)
+    subs[0].hits = [_hit(PORTA_CONTEXT)]
+    subs[1].hits = []                              # nothing retrieved
+    subs[2].hits = [_hit(ALM_CONTEXT)]             # wrong context -> invented answer
+
+    def fake_chat(prompt):
+        if "short title" in prompt.system:
+            return "1: Online participation\n2: Exam registration\n3: Applied Linguistics"
+        if "Restate" in prompt.system:
+            return "You are an admitted MSc student."
+        if "action-oriented" in prompt.system:
+            # second sentence names an office the answers never mention -> dropped
+            return ("Arrive within about three weeks after the start of the lecture period. "
+                    "Contact the International Office for a visa letter.")
+        if "Applied Linguistics" in prompt.user:
+            return "Applied Linguistics is usually offered in the second semester."
+        return ("If you arrive within a reasonable timeframe (generally up to about three weeks after the "
+                "start of the lecture period), the programme can manually register you for the core module "
+                "and its associated courses.")
+
+    answer = answer_multipart("I am an admitted MSc student.", subs, fake_chat)
+    assert answer == (
+        "General information\nYou are an admitted MSc student.\n\n"
+        "Regarding your late arrival\n\n"
+        "1. Online participation\nIf you arrive within a reasonable timeframe (generally up to about three "
+        "weeks after the start of the lecture period), the programme can manually register you for the core "
+        "module and its associated courses.\n\n"
+        f"2. Exam registration\n{NOT_COVERED_TEXT}\n\n"
+        "Regarding your study plan\n\n"
+        f"3. Applied Linguistics\n{NOT_COVERED_TEXT}\n\n"
+        "Next steps\nArrive within about three weeks after the start of the lecture period."
+    )
+
+
+def test_answer_multipart_respects_not_answered_reply():
+    _, subs = split_sub_questions(STUDENT_EMAIL)
+    for sq in subs:
+        sq.hits = [_hit(PORTA_CONTEXT)]
+
+    def fake_chat(prompt):
+        if "short title" in prompt.system:
+            return "garbage"
+        if "Restate" in prompt.system:
+            return "You are an admitted MSc student."
+        return SUBQUESTION_NOT_ANSWERED
+
+    answer = answer_multipart("I am an admitted MSc student.", subs, fake_chat)
+    assert answer.count(NOT_COVERED_TEXT) == 3
+    assert "1. Is it possible to follow these modules online?\n" in answer     # fallback title
+    assert answer.endswith("Next steps\nFor anything not covered above, please contact the responsible "
+                           "office or your programme coordinator directly.")
+
+
+from src.retrieval.multipart import decompose_question, run_multipart_pipeline  # noqa: E402
+
+
+def test_decompose_question_without_numbering_uses_question_marks():
+    preface, subs = decompose_question(
+        "Hi. Really? When does the winter semester start? How much is the semester fee?"
+    )
+    assert preface == ""
+    assert [s.text for s in subs] == [
+        "When does the winter semester start?",
+        "How much is the semester fee?",
+    ]
+
+
+def test_run_multipart_pipeline_runs_all_stages_with_separate_contexts():
+    contexts = {
+        "Is it possible to follow these modules online?": [],
+        "Can I still register for the exams?": [_hit("No. Subsequent registration is not possible.")],
+        "In which semester is Applied Linguistics usually offered?": [_hit(ALM_CONTEXT)],
+    }
+    seen_contexts = []
+
+    def fake_retrieve(text, k):
+        assert k == 3
+        return contexts[text]
+
+    def fake_chat(prompt):
+        if "short title" in prompt.system:
+            return "1: Online participation\n2: Exam registration\n3: Applied Linguistics"
+        if "Restate" in prompt.system:
+            return "You are an admitted MSc student."
+        if "action-oriented" in prompt.system:
+            return "NONE"
+        seen_contexts.append((prompt.user, prompt.system.split("Context:\n", 1)[1]))
+        if "register" in prompt.user:
+            return "No. Subsequent registration is not possible."
+        return "Applied Linguistics is usually offered in the second semester."
+
+    answer, subs = run_multipart_pipeline(STUDENT_EMAIL, fake_retrieve, fake_chat, k=3, max_sub_questions=10)
+
+    # stage 3: each model call saw only its own context; no call without context
+    assert seen_contexts == [
+        ("Can I still register for the exams?", "- No. Subsequent registration is not possible."),
+        ("In which semester is Applied Linguistics usually offered?", f"- {ALM_CONTEXT}"),
+    ]
+    # stage 4: the invented semester was dropped
+    assert subs[2].dropped == ["Applied Linguistics is usually offered in the second semester."]
+    assert [s.answer for s in subs] == [NOT_COVERED_TEXT, "No. Subsequent registration is not possible.", NOT_COVERED_TEXT]
+    # stage 5: fixed layout
+    assert answer.split("\n\n")[0] == "General information\nYou are an admitted MSc student."
+    assert "Regarding your late arrival\n\n1. Online participation\n" in answer
+    assert answer.endswith("Next steps\nFor anything not covered above, please contact the responsible "
+                           "office or your programme coordinator directly.")
+
+
+def test_run_multipart_pipeline_leaves_single_questions_to_the_normal_path():
+    assert run_multipart_pipeline("How many LP does the programme have?", None, None, 3, 10) is None
+
+
+# --- single questions go through grounding validation too -----------------------------
+from src.retrieval.multipart import grounded_lines  # noqa: E402
+
+ML_NLU_CONTEXT = (
+    "Q: What is the core compulsory module for first-semester students, and what course numbers does it "
+    "include?\nA: The compulsory core module for first-semester students is 'Machine Learning for Natural "
+    "Language Understanding' (module MA2NLP2001), consisting of a lecture, an exercise, and a 'Trends in "
+    "Machine Learning' seminar."
+)
+
+
+def test_grounded_lines_removes_the_answer_observed_on_2026_10_05():
+    # Real answer to "Is there an alternative way to complete the attendance or presentation
+    # requirements if I arrive late?" - the context says nothing about late arrival; the
+    # first sentence was copied from an example in the system prompt itself.
+    answer = (
+        "- If you are already enrolled and later than expected due to a visa delay, note that there is no "
+        "formal process available for late arrival status.\n"
+        "- However, you can try reaching out to the responsible department or office for any specific grace "
+        "periods or arrangements that might apply to your situation.\n"
+        "- Please provide your student ID and enrollment details for assistance."
+    )
+    assert grounded_lines(answer, ML_NLU_CONTEXT) == ""
+
+
+def test_grounded_lines_keeps_a_grounded_list_line_by_line():
+    answer = (
+        "The core module is 'Machine Learning for Natural Language Understanding' (module MA2NLP2001).\n"
+        "- It consists of a lecture, an exercise, and a 'Trends in Machine Learning' seminar.\n"
+        "- It is taught online in the summer."
+    )
+    assert grounded_lines(answer, ML_NLU_CONTEXT) == (
+        "The core module is 'Machine Learning for Natural Language Understanding' (module MA2NLP2001).\n"
+        "- It consists of a lecture, an exercise, and a 'Trends in Machine Learning' seminar."
+    )
+
+
+def test_build_prompt_no_longer_contains_a_quotable_visa_example():
+    system = build_prompt("q", [SourceHit(text="x", source="s", distance=0.1)]).system
+    assert "later than expected due to a visa delay" not in system
+    assert SUBQUESTION_NOT_ANSWERED in system
+
+
+def test_grounded_text_keeps_a_statement_that_the_sources_do_not_cover_something():
+    reply = "An evaluation fee applies. The available sources do not specify the amount."
+    assert grounded_text(reply, "An evaluation fee applies.") == reply
+    # ...but not when it smuggles in a figure
+    assert grounded_text("The sources do not mention fees above 70 Euro.", "An evaluation fee applies.") == ""
+
+
+def test_build_prompt_asks_for_a_list_only_when_the_answer_is_a_list():
+    system = build_prompt("q", [SourceHit(text="x", source="s", distance=0.1)]).system
+    assert "never turn ordinary sentences into a list" in system
+
+
+from src.retrieval.multipart import focus_hits, name_bigrams  # noqa: E402
+
+
+def test_name_bigrams_skip_question_words_and_connectors():
+    assert name_bigrams("In which semester is Applied Linguistics usually offered?") == ["Applied Linguistics"]
+    assert name_bigrams("For Machine Learning for NLU, the module includes a seminar.") == ["Machine Learning"]
+    assert name_bigrams("Can additional Computer Science electives be counted in the 20 CP of Elective Modules?") == [
+        "Computer Science", "Elective Modules"]
+    assert name_bigrams("Can I still register for the exams?") == []
+
+
+def test_focus_hits_keeps_only_chunks_that_mention_the_named_module():
+    faq = SourceHit(text="For German taught programs: application period starts in May for the winter semester.",
+                    source="faq", distance=4.0)
+    plan = SourceHit(text="Applied Linguistics (P)\nModule code: MA2ELI3005\nSem.: Wi", source="plan", distance=3.0)
+    assert focus_hits("In which semester is Applied Linguistics usually offered?", [faq, plan]) == [plan]
+    # nothing mentions the name -> everything is kept
+    assert focus_hits("Is Quantum Basket Weaving offered?", [faq, plan]) == [faq, plan]
+
+
+from src.retrieval.multipart import best_source_url  # noqa: E402
+
+
+def test_each_answered_item_ends_with_its_own_source():
+    plan = SourceHit(text="Applied Linguistics (P)\nModule code: MA2ELI3005\nSem.: Wi\nStudy plan | Start in winter term",
+                     source="https://x.de/study-plan.pdf", url="https://x.de/study-plan.pdf", distance=3.0)
+    faq = SourceHit(text="No. Subsequent registration is not possible.",
+                    source="https://x.de/faq", url="https://x.de/faq", distance=4.0)
+    contexts = {
+        "Is it possible to follow these modules online?": [],
+        "Can I still register for the exams?": [faq],
+        "In which semester is Applied Linguistics usually offered?": [plan],
+    }
+
+    def fake_chat(prompt):
+        if "short title" in prompt.system:
+            return "1: Online participation\n2: Exam registration\n3: Applied Linguistics"
+        if "Restate" in prompt.system:
+            return "You are an admitted MSc student."
+        if "action-oriented" in prompt.system:
+            return "NONE"
+        if "register" in prompt.user:
+            return "No. Subsequent registration is not possible."
+        return "Applied Linguistics (P) is offered in the winter semester (Sem.: Wi)."
+
+    answer, _ = run_multipart_pipeline(STUDENT_EMAIL, lambda q, k: contexts[q], fake_chat, k=3, max_sub_questions=10)
+    assert "2. Exam registration\nNo. Subsequent registration is not possible.\nSource: https://x.de/faq" in answer
+    assert "\nSource: https://x.de/study-plan.pdf" in answer
+    assert f"1. Online participation\n{NOT_COVERED_TEXT}\n\n" in answer       # no source without an answer
+
+
+def test_best_source_url_uses_link_inside_a_manual_qa_entry():
+    qa = SourceHit(text="Q: How do I enrol?\nA: Contact the [Admissions Office](https://x.de/admission).",
+                   source="manual-qa:23", url="manual-qa:23", distance=5.0)
+    assert best_source_url("Contact the Admissions Office.", [qa]) == "https://x.de/admission"
+    no_link = SourceHit(text="Q: x\nA: Contact the Admissions Office.", source="manual-qa:4", url="manual-qa:4", distance=5.0)
+    assert best_source_url("Contact the Admissions Office.", [no_link]) == ""
+
+
+def test_grounded_text_removes_answer_labels():
+    support = "Applied Linguistics (P)\nSem.: Wi\nModule title: Applied Linguistics (P) Study plan | Start in winter term"
+    reply = 'Semester: Wi Explanation: The module title "Applied Linguistics (P)" is specified for the Wi semester.'
+    out = grounded_text(reply, support)
+    # the label is gone and the two parts are separate sentences ("Semester: Wi." itself is
+    # then dropped: the source writes "Sem.", never "semester")
+    assert out == 'The module title "Applied Linguistics (P)" is specified for the Wi semester.'
+
+
+
+from src.retrieval.multipart import answer_multipart  # noqa: E402,F811
+
+
+def test_general_information_adds_grounded_facts_about_the_situation():
+    letters = SourceHit(text="Q: Can the university provide an official letter confirming late arrival for my visa?\n"
+                             "A: No. The university does not issue late-arrival letters for visa purposes.",
+                        source="https://x.de/faq", url="https://x.de/faq", distance=5.0)
+    _, subs = split_sub_questions(STUDENT_EMAIL)
+    for sq in subs:
+        sq.hits = []
+
+    def fake_chat(prompt):
+        if "short title" in prompt.system:
+            return "1: Online\n2: Exams\n3: Applied Linguistics"
+        if "Restate" in prompt.system:
+            return "You are an admitted MSc student."
+        if "give the ONE fact" in prompt.system:
+            return ("The university does not issue late-arrival letters for visa purposes.\n"
+                    "You can follow all lectures online from home.")          # invented -> dropped
+        return "NONE"
+
+    answer = answer_multipart("I am an admitted MSc student with a visa delay.", subs, fake_chat, [letters])
+    general = answer.split("\n\n")[0]
+    assert general == ("General information\nYou are an admitted MSc student.\n"
+                       "- The university does not issue late-arrival letters for visa purposes.\n"
+                       "Source: https://x.de/faq")
+
+
+def test_grounded_text_does_not_split_after_titles():
+    support = "No. Please contact [Prof. Dr. Achim Rettinger](https://x.de/rettinger) about your situation."
+    reply = "No. Please contact Prof. Dr. Achim Rettinger about your situation."
+    assert grounded_text(reply, support) == reply
+
+
+def test_focus_hits_always_keeps_curated_manual_qa_entries():
+    ml = SourceHit(text="Machine Learning for Natural Language Understanding (P) Sem.: Wi", source="plan", distance=3.0)
+    qa = SourceHit(text="Q: Are there separate arrangements for late arrivals?\nA: No.", source="manual-qa:24", distance=5.0)
+    other = SourceHit(text="Application periods.", source="faq", distance=2.0)
+    q = "For Machine Learning for NLU, the module includes a practical course and a seminar. Is there an alternative?"
+    assert focus_hits(q, [ml, qa, other]) == [ml, qa]
