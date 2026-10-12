@@ -368,9 +368,11 @@ def regarding_heading(heading: str) -> str:
 def _parse_titles(reply: str, labels: list[str]) -> dict[str, str]:
     titles = {}
     for line in reply.splitlines():
-        m = re.match(r"^\s*(\d{1,2})\s*[:.)-]\s*(.+?)\s*$", line)
+        # "1: Title", "1. Title", and also "1.: Title" / "1. : Title" (3B, 2026-10-12: the
+        # title came out as ": Course registration deadlines")
+        m = re.match(r"^\s*\**\s*(\d{1,2})\s*[:.)\-–]+\s*(.+?)\s*$", line)
         if m and m.group(1) in labels:
-            title = m.group(2).strip().strip("*\"'").rstrip(".")
+            title = m.group(2).strip().lstrip(":.)-– ").strip("*\"' ").rstrip(".:")
             if 1 <= len(title.split()) <= 8:
                 titles[m.group(1)] = title
     return titles

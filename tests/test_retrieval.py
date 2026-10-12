@@ -668,3 +668,11 @@ def test_not_answered_with_clearly_relevant_context_quotes_the_relevant_sentence
     validate_grounding([low])
     assert low.answer == NOT_COVERED_TEXT
     assert len(calls) == 1
+
+
+def test_parse_titles_drops_a_leftover_colon():
+    # 2026-10-12 (3B): "1. : Course registration deadlines" was shown as "1. : Course ..."
+    from src.retrieval.multipart import _parse_titles
+    reply = "1.: Course registration deadlines\n2. : Registration deadline information\n3) - **Fees**"
+    assert _parse_titles(reply, ["1", "2", "3"]) == {
+        "1": "Course registration deadlines", "2": "Registration deadline information", "3": "Fees"}
