@@ -214,17 +214,27 @@ def document_frequencies(texts: list[str]) -> dict[str, int]:
     return freq
 
 
-_MARKDOWN_LINK = re.compile(r"\[[^\]]+\]\((https?://[^\s)]+)\)")
+# a URL in the text, as a markdown link "[text](https://...)" or written out ("Further
+# details: https://www.uni-trier.de/index.php?id=18269")
+_URL_IN_TEXT = re.compile(r"https?://[^\s)\]>\"']+")
+
+
+def embedded_url(text: str) -> str:
+    """The link a manual-QA entry cites in its own text: the first uni-trier.de URL, else
+    the first URL of any site; "" if the text has none. Trailing punctuation is not part
+    of the URL ("...id=18269." -> "...id=18269")."""
+    urls = [u.rstrip(".,;:") for u in _URL_IN_TEXT.findall(text or "")]
+    uni = [u for u in urls if "uni-trier.de" in u]
+    return (uni or urls or [""])[0]
 
 
 def _citable_url(hit: SourceHit) -> str:
     """A real URL for a hit: its own url, or for a manual-QA entry (url "manual-qa:<id>")
-    a link embedded in its text; "" if there is none."""
+    a link written in its text; "" if there is none."""
     url = hit.url or hit.source or ""
     if url.startswith("http"):
         return url
-    m = _MARKDOWN_LINK.search(hit.text or "")
-    return m.group(1) if m else ""
+    return embedded_url(hit.text)
 
 
 def best_source_url(answer: str, hits: list[SourceHit]) -> str:

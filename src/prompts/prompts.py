@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import dataclass
 
 from src.api.schemas import SourceHit
@@ -7,6 +8,31 @@ logger = logging.getLogger(__name__)
 
 # The model's reply when the context does not answer the question at all.
 SUBQUESTION_NOT_ANSWERED = "NOT_ANSWERED"
+
+
+def _chunk_order(chunk_id: str) -> list:
+    """Sort key for chunk ids of one page: '..._s1_002' < '..._s1_010', '..._chunk2' < '..._chunk10'."""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", chunk_id)]
+
+
+def format_context(hits: list[SourceHit]) -> str:
+    """The retrieved chunks as numbered sources. Chunks of the same page form ONE source, in
+    the page's own order; sources keep the retrieval order (best-matching page first).
+
+    Observed 2026-10-12 ("What English proficiency proof is required?"): the page's list of
+    accepted tests was split over three chunks, which reached the model in rerank order
+    (intro, Abitur exemption, summary, TOEFL + other exemptions), each marked with "- " like
+    the list items inside them. The model then dropped MOI, C1, "within the last three years"
+    and TOEFL although all of it was in the context."""
+    groups: dict[str, list[SourceHit]] = {}
+    for hit in hits:
+        groups.setdefault(hit.url or hit.source or hit.chunk_id or hit.text[:50], []).append(hit)
+    blocks = []
+    for n, group in enumerate(groups.values(), 1):
+        if all(h.chunk_id for h in group):
+            group = sorted(group, key=lambda h: _chunk_order(h.chunk_id))
+        blocks.append(f"[Source {n}]\n" + "\n".join(h.text for h in group))
+    return "\n\n".join(blocks)
 
 
 @dataclass
@@ -25,7 +51,7 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
     """Single-question prompt. Multi-part questions are answered item by item with the
     build_*_prompt functions below (see src/retrieval/multipart.py)."""
     logger.info("Building prompt from %d hit(s)", len(hits))
-    context = "\n".join(f"- {hit.text}" for hit in hits)
+    context = format_context(hits)
     system = (
         "You are an assistant for the University of Trier specifically. "
         "Whenever the user asks about 'the university,' 'this university,' or asks general "
@@ -40,11 +66,12 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
         "requirements like deadlines or fees.\n"
         "Answer the question directly in normal sentences. Use a list (one item per line starting with '- ') only when the answer itself is a list of separate items or steps, such as several modules, documents or application steps; never turn ordinary sentences into a list. "
         "Keep every number, date, name, fee and credit value exactly as written in the context.\n"
-        "The context below is ordered with the single best-matching entry first. You MUST check every "
-        "other provided context entry for directly relevant additional information and include it in your "
-        "answer, not just the first entry — do not silently ignore relevant details just because they come "
-        "from a different entry. Keep each entry's facts clearly attributed to its own scenario rather than "
-        "blending different scenarios into one rule.\n"
+        "The context below consists of numbered sources, the best-matching source first; text from the "
+        "same page is kept together in its original order. You MUST check every provided source for "
+        "directly relevant additional information and include it in your answer, not just the first "
+        "source — do not silently ignore relevant details just because they come from a different source. "
+        "Keep each source's facts clearly attributed to its own scenario rather than blending different "
+        "scenarios into one rule. Do not mention the source numbers in your answer.\n"
         "If the context does not contain the answer to the question at all, reply with exactly: "
         f"{SUBQUESTION_NOT_ANSWERED}\n"
         "If it contains only part of the answer, give that part and say explicitly what the context does not cover; do not guess.\n"
@@ -85,16 +112,19 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
 
 
 def build_subquestion_prompt(sub_question: str, hits: list[SourceHit]) -> ChatPrompt:
-    context = "\n".join(f"- {hit.text}" for hit in hits)
+    context = format_context(hits)
     system = (
         "You answer ONE question for a student of the University of Trier, using ONLY the context "
         "below. First check whether the context directly answers THIS question. A context entry "
         "that is only about a related topic (for example exam registration when the question is "
         "about lecture recordings, or a different study programme) does NOT answer it.\n"
-        f"If the context does not directly answer the question, reply with exactly: "
+        f"If the context does not answer any part of the question, reply with exactly: "
         f"{SUBQUESTION_NOT_ANSWERED}\n"
         "Otherwise reply with at most three sentences: first the direct answer, then at most two "
-        "short explanations - if the context names a person or office to contact, include it. Copy the relevant wording from the context as closely as possible, "
+        "short explanations - if the context names a person or office to contact, include it. "
+        "If the question has several parts and the context answers only some of them, answer "
+        "those parts and say in one sentence which part the available sources do not cover. "
+        "Copy the relevant wording from the context as closely as possible, "
         "and keep every number, date, name, fee and credit value exactly as written there. Do not "
         "add anything that is not in the context, do not repeat questions from the context, and "
         "do not use Markdown or labels such as 'Answer:' or 'Explanation:'.\n"
@@ -126,7 +156,7 @@ def build_general_info_prompt(preface: str) -> ChatPrompt:
 def build_situation_facts_prompt(preface: str, hits: list[SourceHit]) -> ChatPrompt:
     """Facts from the sources about the situation the user describes before their numbered
     questions (e.g. a visa delay, the modules they plan to take) - for 'General information'."""
-    context = "\n".join(f"- {hit.text}" for hit in hits)
+    context = format_context(hits)
     system = (
         "The user describes their situation below. Using ONLY the context, give the ONE fact that "
         "is most directly relevant to this situation - for example whether the university issues "

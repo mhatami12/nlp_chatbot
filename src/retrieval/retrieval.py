@@ -539,6 +539,44 @@ def _ensure_related_entry_facts_included(answer: str, hits: list[SourceHit]) -> 
     )
 
 
+# The study plan abbreviates the semester as "Wi" / "Su" ("Sem.: Wi", "1. Semester (Wi)"),
+# and the model copies that verbatim: "Applied Linguistics (P) is usually offered in the Wi
+# semester." The study plan's own legend defines them ("Wi Winter term", "So Summer term";
+# the table itself writes "Su"), so the answer spells them out. Done in code, after the
+# grounding check and the guards, so it changes nothing about which sentences are kept.
+_SEMESTER_NAMES = {"Wi": "winter", "Su": "summer"}
+_URL_PATTERN = re.compile(r"https?://\S+")
+_SEMESTER_PAIR = re.compile(r"\b(Wi|Su)\s*(?:/|\+|and|&)\s*(Wi|Su)\b(?:\s+(?:semesters?|terms?))?")
+_SEMESTER_REDUNDANT = re.compile(r"\b(winter|summer)\s+semester\s*\((Wi|Su)\)", re.IGNORECASE)
+_SEMESTER_IN_PARENS = re.compile(r"\((Wi|Su)\)")
+_SEMESTER_AFTER_IN = re.compile(r"\bin\s+(Wi|Su)\b(?!\s+(?:semester|term))")
+_SEMESTER_SINGLE = re.compile(r"\b(Wi|Su)\b(\s+(?:semesters?|terms?)\b)?")
+
+
+def _expand_semester_text(text: str) -> str:
+    text = _SEMESTER_PAIR.sub(
+        lambda m: f"{_SEMESTER_NAMES[m.group(1)]} and {_SEMESTER_NAMES[m.group(2)]} semesters", text)
+    # "the winter semester (Wi)" -> "the winter semester" (the abbreviation adds nothing)
+    text = _SEMESTER_REDUNDANT.sub(
+        lambda m: m.group(0) if _SEMESTER_NAMES[m.group(2)] != m.group(1).lower()
+        else m.group(0)[: m.group(0).rfind("(")].rstrip(), text)
+    text = _SEMESTER_IN_PARENS.sub(lambda m: f"({_SEMESTER_NAMES[m.group(1)]} semester)", text)
+    text = _SEMESTER_AFTER_IN.sub(lambda m: f"in the {_SEMESTER_NAMES[m.group(1)]} semester", text)
+    return _SEMESTER_SINGLE.sub(
+        lambda m: _SEMESTER_NAMES[m.group(1)] + (m.group(2) or " semester"), text)
+
+
+def _expand_semester_abbreviations(answer: str) -> str:
+    """"Wi" -> winter semester, "Su" -> summer semester; URLs are left untouched."""
+    out, last = [], 0
+    for url in _URL_PATTERN.finditer(answer):
+        out.append(_expand_semester_text(answer[last:url.start()]))
+        out.append(url.group(0))
+        last = url.end()
+    out.append(_expand_semester_text(answer[last:]))
+    return "".join(out)
+
+
 class ChromaKeywordRetriever(BaseRetriever):
     """Full-corpus $contains keyword search - the keyword half of hybrid search.
 
@@ -615,8 +653,8 @@ class ChromaKeywordRetriever(BaseRetriever):
             node = TextNode(id_=doc_id, text=text, metadata=metadata or {})
             logger.info(f"Retrieving node: {node}")
             scored_nodes.append(NodeWithScore(node=node, score=float(match_strength)))
-        logger.info(f"score_node: {scored_nodes}")
         scored_nodes.sort(key=lambda n: n.score, reverse=True)
+        logger.info("score_node (keyword leg, %d node(s)):%s", len(scored_nodes), _format_scored_nodes(scored_nodes))
         return scored_nodes[: self._similarity_top_k]
 
 
@@ -641,7 +679,28 @@ class VectorDistanceTaggingRetriever(BaseRetriever):
             # back to the real distance (see DistanceThresholdPostprocessor).
             if node.score is not None and node.score > 0:
                 node.node.metadata[VECTOR_DISTANCE_METADATA_KEY] = -math.log(node.score)
+        logger.info("score_node (vector leg, %d node(s)):%s", len(nodes), _format_scored_nodes(nodes))
         return nodes
+
+
+def _format_scored_nodes(nodes: list[NodeWithScore]) -> str:
+    """Two lines per node for the score_node logs: score, cosine distance (only nodes
+    from the vector leg have one) and url, then the start of the chunk text."""
+    lines = []
+    for n in nodes:
+        metadata = n.node.metadata or {}
+        distance = metadata.get(VECTOR_DISTANCE_METADATA_KEY)
+        score = "-" if n.score is None else f"{n.score:.3f}"
+        text = " ".join(n.node.get_content().split())
+        if len(text) > _LOG_TEXT_CHARS:
+            text = text[:_LOG_TEXT_CHARS] + "..."
+        lines.append(f"\n    score={score} distance={'-' if distance is None else f'{distance:.3f}'} "
+                     f"{metadata.get('url') or metadata.get('source', '')}"
+                     f"\n        {text}")
+    return "".join(lines)
+
+
+_LOG_TEXT_CHARS = 200   # chunk text shown per node in the score_node logs
 
 
 def _build_fusion_retriever(collection: "chromadb.Collection") -> QueryFusionRetriever:
@@ -725,6 +784,7 @@ def _node_to_source_hit(node_with_score: NodeWithScore) -> SourceHit:
         distance=float(score) if score is not None else float("nan"),
         category=metadata.get("category", "general"),
         url=metadata.get("url", ""),
+        chunk_id=node_with_score.node.node_id or "",
     )
 
 
@@ -765,7 +825,34 @@ def _chat(prompt: ChatPrompt) -> str:
         ChatMessage(role=MessageRole.USER, content=prompt.user),
     ]
     response = Settings.llm.chat(messages)
+    _log_stop_reason(response)
     return (response.message.content or "").strip()
+
+
+def _log_stop_reason(response) -> None:
+    """Logs why generation stopped: the model produced one of its end tokens
+    (stopping_ids, e.g. Qwen2.5's <|im_end|> 151645 / <|endoftext|> 151643), or it hit
+    max_new_tokens and the answer may be cut off. The end token is removed from the
+    answer text (skip_special_tokens), so it is read from the raw generated ids
+    (HuggingFaceLLM puts them in response.raw["model_output"]). Logging only."""
+    try:
+        raw = response.raw if isinstance(response.raw, dict) else {}
+        output = raw.get("model_output")
+        if output is None:
+            return
+        last_id = int(output[0][-1])
+        llm = Settings.llm
+        tokenizer = getattr(llm, "_tokenizer", None)
+        n_tokens = len(tokenizer(response.message.content or "")["input_ids"]) if tokenizer else "?"
+        if last_id in (getattr(llm, "stopping_ids", None) or []):
+            token = tokenizer.convert_ids_to_tokens(last_id) if tokenizer else "?"
+            logger.info("LLM stopped at end token %d %s (~%s answer tokens)", last_id, token, n_tokens)
+        else:
+            logger.warning("LLM stopped WITHOUT an end token (last id %d, ~%s answer tokens): "
+                           "max_new_tokens=%d reached, the answer may be cut off",
+                           last_id, n_tokens, settings.max_new_tokens)
+    except Exception:  # noqa: BLE001 - a log line must never break answering
+        logger.debug("could not determine the stop reason", exc_info=True)
 
 
 def answer_question(collection: "chromadb.Collection", question: str, k: int | None = None) -> AnswerResult:
@@ -829,6 +916,7 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
         # The mandatory-module guard rebuilds the WHOLE answer, so it only runs for single
         # questions; the grace-period guard checks the whole-question rank-#1 hit.
         answer = _ensure_related_entry_facts_included(answer, general_hits)
+        answer = _expand_semester_abbreviations(answer)
         prompt_text = "\n\n".join(p.as_text() for p in prompts_sent)
     else:
         # Same flow with a single question: Q -> retrieval -> context -> answer ->
@@ -850,6 +938,7 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
         answer = _strip_false_acknowledgment_of_user_details(answer, question)
         answer = _ensure_mandatory_module_list_complete(question, hits, answer)
         answer = _ensure_related_entry_facts_included(answer, hits)
+        answer = _expand_semester_abbreviations(answer)
         prompt_text = chat_prompt.as_text()
 
     return AnswerResult(

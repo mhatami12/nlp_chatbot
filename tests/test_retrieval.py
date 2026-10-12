@@ -281,8 +281,8 @@ def test_run_multipart_pipeline_runs_all_stages_with_separate_contexts():
 
     # stage 3: each model call saw only its own context; no call without context
     assert seen_contexts == [
-        ("Can I still register for the exams?", "- No. Subsequent registration is not possible."),
-        ("In which semester is Applied Linguistics usually offered?", f"- {ALM_CONTEXT}"),
+        ("Can I still register for the exams?", "[Source 1]\nNo. Subsequent registration is not possible."),
+        ("In which semester is Applied Linguistics usually offered?", f"[Source 1]\n{ALM_CONTEXT}"),
     ]
     # stage 4: the invented semester was dropped
     assert subs[2].dropped == ["Applied Linguistics is usually offered in the second semester."]
@@ -462,3 +462,61 @@ def test_focus_hits_always_keeps_curated_manual_qa_entries():
     other = SourceHit(text="Application periods.", source="faq", distance=2.0)
     q = "For Machine Learning for NLU, the module includes a practical course and a seminar. Is there an alternative?"
     assert focus_hits(q, [ml, qa, other]) == [ml, qa]
+
+
+def test_expand_semester_abbreviations_spells_out_wi_and_su():
+    # Observed 2026-10-12: "Applied Linguistics (P) is usually offered in the Wi semester."
+    # The study plan's legend defines "Wi Winter term" / "So Summer term" (table: "Su").
+    from src.retrieval.retrieval import _expand_semester_abbreviations as expand
+
+    assert expand("Applied Linguistics (P) is usually offered in the Wi semester.") == (
+        "Applied Linguistics (P) is usually offered in the winter semester.")
+    assert expand("It is usually offered in the winter semester (Wi).") == (
+        "It is usually offered in the winter semester.")
+    assert expand("The Master's Thesis is in the Su semester.") == "The Master's Thesis is in the summer semester."
+    assert expand("It is offered in Wi.") == "It is offered in the winter semester."
+    assert expand("Research Case Studies: 3. Semester (Wi).") == "Research Case Studies: 3. Semester (winter semester)."
+    assert expand("Electives can be taken in Wi/Su.") == "Electives can be taken in winter and summer semesters."
+
+
+def test_expand_semester_abbreviations_leaves_urls_and_other_words_alone():
+    from src.retrieval.retrieval import _expand_semester_abbreviations as expand
+
+    text = "Wishes, Suggestions and WI stay.\nSource: https://www.uni-trier.de/Wi/Su/plan.pdf"
+    assert expand(text) == text
+
+
+def test_embedded_url_accepts_markdown_and_written_out_links_uni_trier_first():
+    from src.retrieval.multipart import _citable_url, embedded_url
+
+    assert embedded_url("Contact [Prof. Dr. Achim Rettinger](https://www.uni-trier.de/x/rettinger).") == (
+        "https://www.uni-trier.de/x/rettinger")
+    # entry 28: written-out URL, trailing full stop not part of it
+    assert embedded_url("Further details: https://www.uni-trier.de/index.php?id=18269.") == (
+        "https://www.uni-trier.de/index.php?id=18269")
+    # entry 26: a github template link comes first, the uni-trier.de link is preferred
+    assert embedded_url("Template: https://github.com/cl-trier/thesis/a.pdf. See https://www.uni-trier.de/y") == (
+        "https://www.uni-trier.de/y")
+    assert embedded_url("Template: https://github.com/cl-trier/thesis/a.pdf") == "https://github.com/cl-trier/thesis/a.pdf"
+    assert embedded_url("No link here.") == ""
+    hit = SourceHit(text="A: Further details: https://www.uni-trier.de/index.php?id=18269",
+                    source="manual-qa:28", url="manual-qa:28", distance=1.0)
+    assert _citable_url(hit) == "https://www.uni-trier.de/index.php?id=18269"
+
+
+def test_format_context_groups_chunks_of_one_page_in_page_order():
+    from src.prompts.prompts import format_context
+
+    page = "https://www.uni-trier.de/en/proof-of-english"
+    hits = [
+        SourceHit(text="Intro: tests accepted: IELTS", source=page, url=page, distance=5.0, chunk_id="p_s1_000"),
+        SourceHit(text="- Abitur exemption", source=page, url=page, distance=4.0, chunk_id="p_s1_002"),
+        SourceHit(text="Q: other entry", source="manual-qa:7", url="manual-qa:7", distance=3.0, chunk_id="manual_qa_7_chunk0"),
+        SourceHit(text="- TOEFL ... exemptions:", source=page, url=page, distance=2.0, chunk_id="p_s1_001"),
+    ]
+    assert format_context(hits) == (
+        "[Source 1]\nIntro: tests accepted: IELTS\n- TOEFL ... exemptions:\n- Abitur exemption\n\n"
+        "[Source 2]\nQ: other entry")
+    # hits without chunk ids keep their order
+    plain = [SourceHit(text="b", source=page, distance=1.0), SourceHit(text="a", source=page, distance=0.5)]
+    assert format_context(plain) == "[Source 1]\nb\na"

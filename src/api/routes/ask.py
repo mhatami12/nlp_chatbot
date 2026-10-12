@@ -7,7 +7,7 @@ from src.api.deps import DeviceSession, get_device_and_session
 from src.api.schemas import AskRequest, AskResponse, PrimarySource
 from src.config import settings
 from src.ingestion.ingestion import ensure_ingested
-from src.retrieval.multipart import answer_support, document_frequencies
+from src.retrieval.multipart import answer_support, document_frequencies, embedded_url
 from src.retrieval.retrieval import EmptyCollectionError, answer_question
 from src.services.db import ensure_session, insert_message
 from src.services.gpa_conversion import try_answer_gpa_conversion
@@ -23,12 +23,10 @@ AMOUNT_VALUE_PATTERN = re.compile(
 )
 
 MANUAL_QA_URL_PREFIX = "manual-qa:"
-MARKDOWN_LINK_PATTERN = re.compile(r"\[[^\]]+\]\((https?://[^\s)]+)\)")
-
-
 def _extract_markdown_link_url(text: str) -> str | None:
-    match = MARKDOWN_LINK_PATTERN.search(text or "")
-    return match.group(1) if match else None
+    """The link cited in a manual-QA entry's text - a markdown link or a written-out URL,
+    uni-trier.de first (see multipart.embedded_url). Name kept for existing callers."""
+    return embedded_url(text) or None
 
 
 def _score_primary_source_candidate(

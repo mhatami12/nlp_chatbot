@@ -36,10 +36,15 @@ NATLP_OVERVIEW_URL = ("https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUF
 NATLP_STUDY_PLAN_URL = ("https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/"
                         "STUDIENVERLAEUFE_QuS/Computerlinguistik__Digital_Humanities/NATLP_MA_1F_Svp.pdf")
 
+NATLP_FPO_URL = ("https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/ORDNUNGEN/PruefungsO/"
+                 "2-MA/FPO_MA/FPO_MA_NatLangProcessing/FPO_MA_NatLangProcessing_1F/FPO_MA_NatLangProc_1F_2020/"
+                 "3_LF_FPO_MSc_NatLanguageProcessing_1F_2026-02-24.pdf")
+
 # url -> document_type, only for PDFs whose structured output has been verified by hand
 DOCUMENT_TYPES = {
     NATLP_OVERVIEW_URL: "module_overview",
     NATLP_STUDY_PLAN_URL: "study_plan",
+    NATLP_FPO_URL: "exam_regulations",          # src/ingestion/structured_regulations.py
 }
 
 
@@ -367,6 +372,9 @@ def _group_text(ctx, g):
 def build_structured_chunks(path, doc_type):
     """Return [(text, extra_metadata)] for one PDF, or raise StructureError if not safe."""
     items = []
+    if doc_type == "exam_regulations":
+        from src.ingestion.structured_regulations import build_regulation_chunks
+        return build_regulation_chunks(path)
     if doc_type == "module_overview":
         from src.ingestion.web_loader import extract_grid_page
         with _open(path) as pdf:
