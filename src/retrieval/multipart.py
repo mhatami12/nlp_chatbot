@@ -64,6 +64,7 @@ class SubQuestion:
     answer: str = ""                # stage 4: validated answer (or NOT_COVERED_TEXT)
     dropped: list[str] = field(default_factory=list)      # stage 4: removed sentences
     source_url: str = ""            # stage 5: link shown under this item's answer
+    part_answers: list[tuple[str, str]] = field(default_factory=list)   # stage 3: (question part, raw reply)
 
     @property
     def context(self) -> str:
@@ -400,26 +401,49 @@ def retrieve_contexts(
 
 
 # --- stage 3: one answer per sub-question ---------------------------------------------------
+def question_parts(text: str) -> list[str]:
+    """The separate questions of one numbered item: "Can I still register ... late? Are there any
+    registration deadlines ...?" -> two parts. One part (the whole text) when it asks one thing."""
+    parts = [" ".join(q.split()) for q in re.findall(r"[^?]*\?", text)]
+    parts = [q for q in parts if len(q.split()) >= MIN_SUBQUESTION_WORDS]
+    return parts if len(parts) >= 2 else [text]
+
+
 def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str]) -> None:
-    """context_i -> answer_i, one model call each. No context -> no call at all."""
+    """context_i -> answer_i, one model call per question part (see question_parts).
+    No context -> no call at all."""
     for sq in sub_questions:
+        sq.part_answers = []
         if not sq.hits:
             sq.raw_answer = ""
             continue
-        reply = chat(build_subquestion_prompt(sq.text, sq.hits)).strip()
-        sq.raw_answer = "" if SUBQUESTION_NOT_ANSWERED in reply else reply
+        for part in question_parts(sq.text):
+            reply = chat(build_subquestion_prompt(sq.text, sq.hits, part)).strip()
+            sq.part_answers.append((part, "" if SUBQUESTION_NOT_ANSWERED in reply else reply))
+        sq.raw_answer = " ".join(r for _, r in sq.part_answers if r)
         logger.info("[multipart 3/5] Q%s raw answer: %r", sq.label, sq.raw_answer or SUBQUESTION_NOT_ANSWERED)
 
 
 # --- stage 4: grounding validation -----------------------------------------------------------
+NOT_COVERED_PART_TEXT = "The available sources don't cover this part of your question: "
+
+
 def validate_grounding(sub_questions: list[SubQuestion]) -> None:
-    """answer_i is checked sentence by sentence against context_i (grounded_text)."""
+    """Each part's answer is checked sentence by sentence against context_i (grounded_text).
+    If some parts are answered and others are not, the answer says which part is not covered."""
     for sq in sub_questions:
         sq.dropped = []
-        grounded = grounded_text(sq.raw_answer, sq.context, dropped=sq.dropped) if sq.raw_answer else ""
-        sq.answer = grounded or NOT_COVERED_TEXT
+        parts = sq.part_answers or ([(sq.text, sq.raw_answer)] if sq.raw_answer else [])
+        answered, missing = [], []
+        for part, reply in parts:
+            grounded = grounded_text(reply, sq.context, dropped=sq.dropped) if reply else ""
+            (answered if grounded else missing).append(grounded or part)
+        if answered and missing and len(parts) > 1:
+            answered += [f'{NOT_COVERED_PART_TEXT}"{part}"' for part in missing]
+        sq.answer = " ".join(answered) if answered else NOT_COVERED_TEXT
         logger.info("[multipart 4/5] Q%s: %s, %d sentence(s) dropped", sq.label,
-                    "grounded" if grounded else "NOT COVERED", len(sq.dropped))
+                    f"grounded ({len(parts) - len(missing)}/{len(parts) or 1} part(s))" if answered else "NOT COVERED",
+                    len(sq.dropped))
 
 
 # --- stage 5: deterministic final assembly ---------------------------------------------------

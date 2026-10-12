@@ -111,26 +111,29 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
 
 
 
-def build_subquestion_prompt(sub_question: str, hits: list[SourceHit]) -> ChatPrompt:
+def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str | None = None) -> ChatPrompt:
+    """One sub-question, or - when it asks two things ("Can I still register ...? Are there any
+    deadlines ...?") - one part of it, answered from its own context. Each part gets its own
+    call: asked both at once, the model (3B and 7B) replied NOT_ANSWERED for the whole item when
+    the context answered only one part (observed 2026-10-12 on items 3 and 4 of the 7-part test)."""
     context = format_context(hits)
     system = (
         "You answer ONE question for a student of the University of Trier, using ONLY the context "
         "below. First check whether the context directly answers THIS question. A context entry "
-        "that is only about a related topic (for example exam registration when the question is "
-        "about lecture recordings, or a different study programme) does NOT answer it.\n"
-        f"If the context does not answer any part of the question, reply with exactly: "
-        f"{SUBQUESTION_NOT_ANSWERED}\n"
+        "that is only about a related topic (for example the application process when the question "
+        "is about lecture recordings, or a different study programme) does NOT answer it.\n"
+        f"If the context does not answer the question, reply with exactly: {SUBQUESTION_NOT_ANSWERED}\n"
         "Otherwise reply with at most three sentences: first the direct answer, then at most two "
         "short explanations - if the context names a person or office to contact, include it. "
-        "If the question has several parts and the context answers only some of them, answer "
-        "those parts and say in one sentence which part the available sources do not cover. "
         "Copy the relevant wording from the context as closely as possible, "
         "and keep every number, date, name, fee and credit value exactly as written there. Do not "
         "add anything that is not in the context, do not repeat questions from the context, and "
         "do not use Markdown or labels such as 'Answer:' or 'Explanation:'.\n"
         f"Context:\n{context}"
     )
-    return ChatPrompt(system=system, user=sub_question)
+    user = sub_question if not part or part == sub_question else (
+        f"{sub_question}\n\nAnswer only this part of the question: {part}")
+    return ChatPrompt(system=system, user=user)
 
 
 def build_titles_prompt(sub_questions: list[tuple[str, str]]) -> ChatPrompt:

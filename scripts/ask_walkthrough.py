@@ -196,34 +196,45 @@ print(f"\nmerged hits (used by the guards and the source chip): {len(hits)}")
 # if not hits: answer_question returns NO_RELEVANT_CONTEXT_ANSWER without calling the model
 
 
-# %% [8] MULTI - generate_answers(), opened  src/retrieval/multipart.py:393
+# %% [8] MULTI - generate_answers(), opened  src/retrieval/multipart.py
+# one model call per question part: "Can I still register ...? Are there any deadlines ...?" = 2 parts
 assert MULTI
 from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, build_subquestion_prompt
+from src.retrieval.multipart import question_parts
 from src.retrieval.retrieval import _chat
 
 for sq in sub_questions:
+    sq.part_answers = []
     if not sq.hits:
         sq.raw_answer = ""                            # no context -> no model call
         print(f"Q{sq.label}: no context, no model call")
         continue
-    prompt = build_subquestion_prompt(sq.text, sq.hits)
-    reply = _chat(prompt).strip()
-    sq.raw_answer = "" if SUBQUESTION_NOT_ANSWERED in reply else reply
-    print(f"Q{sq.label}: {reply}")
+    for part in question_parts(sq.text):
+        prompt = build_subquestion_prompt(sq.text, sq.hits, part)
+        reply = _chat(prompt).strip()
+        sq.part_answers.append((part, "" if SUBQUESTION_NOT_ANSWERED in reply else reply))
+        print(f"Q{sq.label} part: {part}\n   -> {reply}")
+    sq.raw_answer = " ".join(r for _, r in sq.part_answers if r)
 # print(prompt.as_text())     # the last prompt, if you want to see it
 
 
-# %% [9] MULTI - validate_grounding(), opened  src/retrieval/multipart.py:405
+# %% [9] MULTI - validate_grounding(), opened  src/retrieval/multipart.py
 assert MULTI
-from src.retrieval.multipart import NOT_COVERED_TEXT, MIN_SUPPORT, grounded_text
+from src.retrieval.multipart import NOT_COVERED_PART_TEXT, NOT_COVERED_TEXT, MIN_SUPPORT, grounded_text
 
 for sq in sub_questions:
     sq.dropped = []
-    grounded = grounded_text(sq.raw_answer, sq.context, dropped=sq.dropped) if sq.raw_answer else ""
-    sq.answer = grounded or NOT_COVERED_TEXT
+    parts = sq.part_answers or ([(sq.text, sq.raw_answer)] if sq.raw_answer else [])
+    answered, missing = [], []
+    for part, reply in parts:
+        grounded = grounded_text(reply, sq.context, dropped=sq.dropped) if reply else ""
+        (answered if grounded else missing).append(grounded or part)
+    if answered and missing and len(parts) > 1:
+        answered += [f'{NOT_COVERED_PART_TEXT}"{part}"' for part in missing]
+    sq.answer = " ".join(answered) if answered else NOT_COVERED_TEXT
     print(f"\nQ{sq.label}: {sq.answer}")
-    for s in sq.dropped:
-        print("   dropped:", s)
+    for s_ in sq.dropped:
+        print("   dropped:", s_)
 
 # %% [9b] look inside grounded_text() for ONE sub-question  multipart.py:258
 # the two checks it makes per sentence: unsupported_facts() (rule a) and support_ratio() (rule b)
@@ -323,7 +334,7 @@ print("chosen:", sq.source_url or "(none)")
 # %% [12] MULTI - answer guards, in answer_question's order  src/retrieval/retrieval.py:826-831
 assert MULTI
 from src.retrieval.retrieval import (
-    _ensure_related_entry_facts_included, _strip_fabricated_amounts, _strip_fabricated_ects_conversion,
+    _expand_semester_abbreviations, _ensure_related_entry_facts_included, _strip_fabricated_amounts, _strip_fabricated_ects_conversion,
     _strip_false_acknowledgment_of_user_details)
 
 for name, guard in [
@@ -331,6 +342,7 @@ for name, guard in [
     ("_strip_fabricated_ects_conversion", lambda a: _strip_fabricated_ects_conversion(a)),
     ("_strip_false_acknowledgment_of_user_details", lambda a: _strip_false_acknowledgment_of_user_details(a, QUESTION)),
     ("_ensure_related_entry_facts_included", lambda a: _ensure_related_entry_facts_included(a, general_hits)),
+    ("_expand_semester_abbreviations", lambda a: _expand_semester_abbreviations(a)),
 ]:
     new = guard(answer)
     print(f"{name}: {'changed' if new != answer else 'no change'}")
@@ -345,7 +357,7 @@ assert not MULTI, "multi-part question -> cells 6-12"
 from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, build_prompt
 from src.retrieval.multipart import NOT_COVERED_TEXT, grounded_lines
 from src.retrieval.retrieval import (
-    _chat, _ensure_mandatory_module_list_complete, _ensure_related_entry_facts_included,
+    _chat, _ensure_mandatory_module_list_complete, _ensure_related_entry_facts_included, _expand_semester_abbreviations,
     _strip_fabricated_amounts, _strip_fabricated_ects_conversion, _strip_false_acknowledgment_of_user_details)
 
 chat_prompt = build_prompt(QUESTION, hits)
@@ -362,6 +374,7 @@ for name, guard in [
     ("_strip_false_acknowledgment_of_user_details", lambda a: _strip_false_acknowledgment_of_user_details(a, QUESTION)),
     ("_ensure_mandatory_module_list_complete", lambda a: _ensure_mandatory_module_list_complete(QUESTION, hits, a)),
     ("_ensure_related_entry_facts_included", lambda a: _ensure_related_entry_facts_included(a, hits)),
+    ("_expand_semester_abbreviations", lambda a: _expand_semester_abbreviations(a)),
 ]:
     new = guard(answer)
     print(f"{name}: {'changed' if new != answer else 'no change'}")

@@ -547,7 +547,8 @@ def _ensure_related_entry_facts_included(answer: str, hits: list[SourceHit]) -> 
 _SEMESTER_NAMES = {"Wi": "winter", "Su": "summer"}
 _URL_PATTERN = re.compile(r"https?://\S+")
 _SEMESTER_PAIR = re.compile(r"\b(Wi|Su)\s*(?:/|\+|and|&)\s*(Wi|Su)\b(?:\s+(?:semesters?|terms?))?")
-_SEMESTER_REDUNDANT = re.compile(r"\b(winter|summer)\s+semester\s*\((Wi|Su)\)", re.IGNORECASE)
+# "winter semester (Wi)" / "Winter semester (Sem.: Wi)": the abbreviation in brackets adds nothing
+_SEMESTER_REDUNDANT = re.compile(r"\b(winter|summer)\s+semester\s*\((?:Sem\.?\s*:?\s*)?(Wi|Su)\)", re.IGNORECASE)
 _SEMESTER_IN_PARENS = re.compile(r"\((Wi|Su)\)")
 _SEMESTER_AFTER_IN = re.compile(r"\bin\s+(Wi|Su)\b(?!\s+(?:semester|term))")
 _SEMESTER_SINGLE = re.compile(r"\b(Wi|Su)\b(\s+(?:semesters?|terms?)\b)?")

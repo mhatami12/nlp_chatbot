@@ -473,6 +473,9 @@ def test_expand_semester_abbreviations_spells_out_wi_and_su():
         "Applied Linguistics (P) is usually offered in the winter semester.")
     assert expand("It is usually offered in the winter semester (Wi).") == (
         "It is usually offered in the winter semester.")
+    # observed on the server: "... offered in the Winter semester (Sem.: Wi)."
+    assert expand("Applied Linguistics is usually offered in the Winter semester (Sem.: Wi).") == (
+        "Applied Linguistics is usually offered in the Winter semester.")
     assert expand("The Master's Thesis is in the Su semester.") == "The Master's Thesis is in the summer semester."
     assert expand("It is offered in Wi.") == "It is offered in the winter semester."
     assert expand("Research Case Studies: 3. Semester (Wi).") == "Research Case Studies: 3. Semester (winter semester)."
@@ -520,3 +523,27 @@ def test_format_context_groups_chunks_of_one_page_in_page_order():
     # hits without chunk ids keep their order
     plain = [SourceHit(text="b", source=page, distance=1.0), SourceHit(text="a", source=page, distance=0.5)]
     assert format_context(plain) == "[Source 1]\nb\na"
+
+
+def test_item_with_two_questions_answers_each_part_and_names_the_uncovered_one():
+    # items 3 and 4 of the 7-part test: asked both questions at once, the model replied
+    # NOT_ANSWERED for the whole item although the context answered one of them
+    from src.retrieval.multipart import (NOT_COVERED_PART_TEXT, SubQuestion, generate_answers,
+                                         question_parts, validate_grounding)
+
+    q = ("Can I still register for and take the exams in this semester if I arrive late? "
+         "Are there any registration deadlines I should be aware of?")
+    assert len(question_parts(q)) == 2
+    assert question_parts("In which semester is Applied Linguistics usually offered?") == [
+        "In which semester is Applied Linguistics usually offered?"]
+    ctx = "The deadline to register is a minimum of 14 days before the exam."
+    sq = SubQuestion(label="3", text=q, hits=[SourceHit(text=ctx, source="x", url="x", distance=1.0)])
+
+    def chat(prompt):
+        part = prompt.user.split("Answer only this part of the question: ")[-1]
+        return "NOT_ANSWERED" if "arrive late" in part else ctx
+
+    generate_answers([sq], chat)
+    validate_grounding([sq])
+    assert sq.answer == (ctx + " " + NOT_COVERED_PART_TEXT +
+                         '"Can I still register for and take the exams in this semester if I arrive late?"')
