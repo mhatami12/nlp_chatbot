@@ -547,3 +547,37 @@ def test_item_with_two_questions_answers_each_part_and_names_the_uncovered_one()
     validate_grounding([sq])
     assert sq.answer == (ctx + " " + NOT_COVERED_PART_TEXT +
                          '"Can I still register for and take the exams in this semester if I arrive late?"')
+
+
+def test_yes_no_verdict_not_in_context_is_dropped():
+    # server answer 2026-10-12, item 4: "No, it would not be helpful ..." - entry 33 only says
+    # whom to contact; it never answers yes or no
+    from src.retrieval.multipart import grounded_text
+
+    ctx = ("Q: Should I contact the lecturers of my modules directly, and whom should I contact?\n"
+           "A: Questions specific to the programme's structure should go to the programme's study advisor.")
+    dropped = []
+    out = grounded_text("No, it would not be helpful to contact the lecturers directly. Questions specific to "
+                        "the programme's structure should go to the programme's study advisor.", ctx, dropped=dropped)
+    assert out == "Questions specific to the programme's structure should go to the programme's study advisor."
+    assert dropped == ["No, it would not be helpful to contact the lecturers directly."]
+    # a "No." that the context itself gives is kept
+    assert grounded_text("No. Subsequent registration is not possible.",
+                         "A: No. Subsequent registration is not possible.") == "No. Subsequent registration is not possible."
+
+
+def test_second_part_repeating_the_first_is_not_repeated():
+    from src.retrieval.multipart import SubQuestion, validate_grounding
+
+    ctx = ("If you want to take an exam, you have to register in advance of the deadline, i.e. for written exams "
+           "the deadline to register is a minimum of 14 days before the exam. For all other exams, the deadline "
+           "is 24:00 the day before the exam.")
+    sq = SubQuestion(label="3", text="a? b?", hits=[SourceHit(text=ctx, source="e", url="e", distance=1.0)])
+    sq.part_answers = [
+        ("Can I register late?", "You have to register in advance of the deadline, a minimum of 14 days before the "
+                                 "exam, and 24:00 the day before the exam for all other exams."),
+        ("Are there deadlines?", "For written exams the deadline to register is a minimum of 14 days before the exam. "
+                                 "For all other exams, the deadline is 24:00 the day before the exam."),
+    ]
+    validate_grounding([sq])
+    assert sq.answer.count("14 days") == 1

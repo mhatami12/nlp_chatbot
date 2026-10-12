@@ -266,6 +266,19 @@ def unsupported_facts(sentence: str, support: str) -> list[str]:
     return [f for f in facts if f and f.lower() not in low]
 
 
+# (d) a sentence that starts with "Yes" / "No" when the context never answers with "Yes" / "No".
+# Observed 2026-10-12: "No, it would not be helpful to contact the lecturers directly." and
+# "Yes, additional Computer Science electives can be counted ..." - the context only names whom
+# to contact / which modules count; the yes/no verdict was the model's own (every word of the
+# sentence is in the context's question line, so rule b could not catch it).
+_YES_NO_START = re.compile(r"^(Yes|No)\b")
+
+
+def unsupported_yes_no(sentence: str, support: str) -> bool:
+    m = _YES_NO_START.match(sentence)
+    return bool(m) and not re.search(rf"\b{m.group(1)}[.,!]", support)
+
+
 def grounded_text(text: str, support: str, max_sentences: int = 3, dropped: list[str] | None = None) -> str:
     """The sentences of `text` that pass the guard above (at most max_sentences), joined.
     Removed sentences are appended to `dropped` when it is given."""
@@ -282,9 +295,10 @@ def grounded_text(text: str, support: str, max_sentences: int = 3, dropped: list
         ratio = support_ratio(sentence, support)
         if not facts and _NOT_COVERED_STATEMENT.search(sentence):
             ratio = 1.0     # "the sources do not specify the amount" adds no fact - keep it
-        if facts or ratio < MIN_SUPPORT:
-            logger.info("Dropping ungrounded sentence (facts not in context: %s, support %.2f): %r",
-                        facts, ratio, sentence)
+        yes_no = unsupported_yes_no(sentence, support)
+        if facts or ratio < MIN_SUPPORT or yes_no:
+            logger.info("Dropping ungrounded sentence (facts not in context: %s, support %.2f%s): %r",
+                        facts, ratio, ", yes/no not in context" if yes_no else "", sentence)
             dropped.append(sentence)
             continue
         kept.append(sentence)
@@ -428,15 +442,31 @@ def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPromp
 NOT_COVERED_PART_TEXT = "The available sources don't cover this part of your question: "
 
 
+def _dup_tokens(text: str) -> set[str]:
+    # words of 4+ letters ("deadlines" ~ "deadline") and numbers ("24:00" -> 24, 00)
+    return {t.lower().rstrip("s").rstrip("e") for t in re.findall(r"[A-Za-zÄÖÜäöüß]{4,}|\d+", text)}
+
+
+def _repeats(sentence: str, earlier: list[str], threshold: float = 0.8) -> bool:
+    """True if at least `threshold` of the sentence's words and numbers are already in one earlier sentence."""
+    words = _dup_tokens(sentence)
+    return bool(words) and any(len(words & _dup_tokens(e)) / len(words) >= threshold for e in earlier)
+
+
 def validate_grounding(sub_questions: list[SubQuestion]) -> None:
     """Each part's answer is checked sentence by sentence against context_i (grounded_text).
     If some parts are answered and others are not, the answer says which part is not covered."""
     for sq in sub_questions:
         sq.dropped = []
         parts = sq.part_answers or ([(sq.text, sq.raw_answer)] if sq.raw_answer else [])
-        answered, missing = [], []
+        answered, missing, kept_sentences = [], [], []
         for part, reply in parts:
             grounded = grounded_text(reply, sq.context, dropped=sq.dropped) if reply else ""
+            # the parts of one item share a context, so the second answer often repeats the
+            # first one in other words (observed: the exam deadlines twice) - keep it once
+            new = [x for x in _SENTENCE_BOUNDARY.split(grounded) if x and not _repeats(x, kept_sentences)]
+            kept_sentences += new
+            grounded = " ".join(new)
             (answered if grounded else missing).append(grounded or part)
         if answered and missing and len(parts) > 1:
             answered += [f'{NOT_COVERED_PART_TEXT}"{part}"' for part in missing]
