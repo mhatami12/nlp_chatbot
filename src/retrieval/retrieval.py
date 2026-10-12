@@ -43,7 +43,7 @@ from src.config import settings
 from src.llm.model_provider import _resolve_device
 from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, ChatPrompt, build_prompt
 from src.retrieval.multipart import (
-    NOT_COVERED_TEXT,
+    NOTHING_COVERED_TEXT,
     answer_multipart,
     decompose_question,
     grounded_lines,
@@ -69,10 +69,8 @@ class EmptyCollectionError(Exception):
     """Raised when a query is attempted before any documents have been ingested."""
 
 
-NO_RELEVANT_CONTEXT_ANSWER = (
-    "I don't have information about that in the University of Trier knowledge base, "
-    "so I can't answer this question."
-)
+# Same single message as an answer with nothing grounded (see multipart.NOTHING_COVERED_TEXT).
+NO_RELEVANT_CONTEXT_ANSWER = NOTHING_COVERED_TEXT
 
 
 @dataclass
@@ -579,6 +577,58 @@ def _expand_semester_abbreviations(answer: str) -> str:
     return "".join(out)
 
 
+
+# No URL inside the answer text (2026-10-12: the model copied the markdown link of
+# manual-qa:23 into its sentence - "contact the Admissions Office ([Trier University ...]
+# (https://www.uni-trier.de/...)) directly"). Links are shown only as source chips: the
+# chip under a single answer and the "Source: <url>" lines under multi-part items, which
+# are kept. A markdown link keeps its label verbatim, a bare URL is dropped together with
+# a dangling "see" / "at" / ":" in front of it. Done in code, after grounding and the guards.
+_MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\(\s*(?:https?://|mailto:|www\.)[^)\s]*\s*\)")
+_BARE_URL = re.compile(
+    r"(?P<pre>(?:\s+(?:see|visit|at|under|on|via|here))?\s*:?\s*)"
+    r"(?P<open>[(<]?)(?P<url>(?:https?://|www\.)[^\s)\]>]+)(?P<close>[)>]?)",
+    re.IGNORECASE,
+)
+
+
+def _drop_bare_url(match: re.Match) -> str:
+    url = match.group("url")
+    punctuation = url[len(url.rstrip(".,;:!?")):]
+    rest = match.string[match.end():]
+    if punctuation or not rest.strip():
+        # the URL ends the sentence: drop it with its "see" / "at" / ":" lead-in
+        return punctuation
+    # inside a sentence: keep one space so the words around it stay apart
+    return " " if match.group("pre") else ""
+
+
+_SOURCE_LINE = re.compile(r"^\s*Source:\s")
+
+
+def _strip_urls_from_text(answer: str) -> str:
+    """Removes URLs from the answer text; "Source: <url>" lines stay (they become chips)."""
+    lines = []
+    for line in answer.split("\n"):
+        if _SOURCE_LINE.match(line):
+            lines.append(line)
+            continue
+        cleaned = _MARKDOWN_LINK.sub(lambda m: m.group(1), line)
+        cleaned = _BARE_URL.sub(_drop_bare_url, cleaned)
+        if cleaned == line:
+            lines.append(line)                            # no URL: the line stays exactly as it was
+            continue
+        # only lines that had a URL: brackets left empty, double spaces, ", ." after the cut
+        cleaned = re.sub(r"\(\s*\)", "", cleaned)
+        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+        cleaned = re.sub(r"\s+([.,;:!?)])", r"\1", cleaned)
+        cleaned = re.sub(r"[,;:]+(?=[.!?])", "", cleaned).rstrip()
+        logger.info("URL guard: %r -> %r", line[:160], cleaned[:160])
+        if line.strip() and not cleaned.strip(" -*•:"):
+            continue                                      # the line was only a URL
+        lines.append(cleaned)
+    return "\n".join(lines)
+
 class ChromaKeywordRetriever(BaseRetriever):
     """Full-corpus $contains keyword search - the keyword half of hybrid search.
 
@@ -919,11 +969,12 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
         # questions; the grace-period guard checks the whole-question rank-#1 hit.
         answer = _ensure_related_entry_facts_included(answer, general_hits)
         answer = _expand_semester_abbreviations(answer)
+        answer = _strip_urls_from_text(answer)
         prompt_text = "\n\n".join(p.as_text() for p in prompts_sent)
     else:
         # Same flow with a single question: Q -> retrieval -> context -> answer ->
         # grounding validation (every sentence checked against the context; lists keep
-        # their lines). Nothing grounded left -> NOT_COVERED_TEXT instead of a guess.
+        # their lines). Nothing grounded left -> NOTHING_COVERED_TEXT instead of a guess.
         chat_prompt = build_prompt(question, hits)
         raw_answer = _chat(chat_prompt)
         dropped: list[str] = []
@@ -933,14 +984,15 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
             else grounded_lines(raw_answer, "\n".join(hit.text for hit in hits), dropped=dropped)
         )
         logger.info("Grounding validation: %d sentence(s) dropped%s", len(dropped),
-                    "" if answer else " - nothing grounded left, answering NOT_COVERED_TEXT")
-        answer = answer or NOT_COVERED_TEXT
+                    "" if answer else " - nothing grounded left, answering NOTHING_COVERED_TEXT")
+        answer = answer or NOTHING_COVERED_TEXT
         answer = _strip_fabricated_amounts(hits, answer)
         answer = _strip_fabricated_ects_conversion(answer)
         answer = _strip_false_acknowledgment_of_user_details(answer, question)
         answer = _ensure_mandatory_module_list_complete(question, hits, answer)
         answer = _ensure_related_entry_facts_included(answer, hits)
         answer = _expand_semester_abbreviations(answer)
+        answer = _strip_urls_from_text(answer)
         prompt_text = chat_prompt.as_text()
 
     return AnswerResult(

@@ -193,7 +193,7 @@ print("--- preface hits")
 show_hits(preface_hits)
 hits = merge_hits(sub_questions, list(general_hits) + list(preface_hits))
 print(f"\nmerged hits (used by the guards and the source chip): {len(hits)}")
-# if not hits: answer_question returns NO_RELEVANT_CONTEXT_ANSWER without calling the model
+# if not hits: answer_question returns NO_RELEVANT_CONTEXT_ANSWER (= NOTHING_COVERED_TEXT) without calling the model
 
 
 # %% [8] MULTI - generate_answers(), opened  src/retrieval/multipart.py
@@ -287,42 +287,50 @@ print("situation fact(s):", facts)
 assert MULTI
 from src.prompts.prompts import build_general_info_prompt, build_next_steps_prompt, build_titles_prompt
 from src.retrieval.multipart import (
-    GENERAL_INFO_FALLBACK, NEXT_STEPS_FALLBACK, _fallback_title, _parse_titles, regarding_heading)
+    GENERAL_INFO_FALLBACK, NEXT_STEPS_FALLBACK, NOTHING_COVERED_TEXT, _fallback_title, _parse_titles,
+    regarding_heading)
 
-labels = [sq.label for sq in sub_questions]
-titles_reply = _chat(build_titles_prompt([(sq.label, sq.text) for sq in sub_questions]))
-titles = _parse_titles(titles_reply, labels)
-print("titles reply:", titles_reply, "\nparsed titles:", titles)
+if all(sq.answer == NOT_COVERED_TEXT for sq in sub_questions):
+    # nothing answered at all: the not-covered sentence ONCE + the admission office e-mail,
+    # no layout and no titles / general info / next steps model calls
+    for sq in sub_questions:
+        sq.source_url = ""
+    answer = NOTHING_COVERED_TEXT
+else:
+    labels = [sq.label for sq in sub_questions]
+    titles_reply = _chat(build_titles_prompt([(sq.label, sq.text) for sq in sub_questions]))
+    titles = _parse_titles(titles_reply, labels)
+    print("titles reply:", titles_reply, "\nparsed titles:", titles)
 
-general = ""
-if preface:
-    general_reply = _chat(build_general_info_prompt(preface))
-    general = grounded_text(general_reply, preface, max_sentences=2)
-    print("\ngeneral info reply:", general_reply, "\n -> grounded against the user's own text:", general)
+    general = ""
+    if preface:
+        general_reply = _chat(build_general_info_prompt(preface))
+        general = grounded_text(general_reply, preface, max_sentences=2)
+        print("\ngeneral info reply:", general_reply, "\n -> grounded against the user's own text:", general)
 
-covered = "\n".join(sq.answer for sq in sub_questions if sq.answer != NOT_COVERED_TEXT)
-next_steps = ""
-if covered:
-    steps_reply = _chat(build_next_steps_prompt(covered)).strip()
-    if steps_reply.upper() != "NONE":
-        next_steps = grounded_text(steps_reply, covered, max_sentences=2)
-    print("\nnext steps reply:", steps_reply, "\n -> grounded against the answers:", next_steps)
+    covered = "\n".join(sq.answer for sq in sub_questions if sq.answer != NOT_COVERED_TEXT)
+    next_steps = ""
+    if covered:
+        steps_reply = _chat(build_next_steps_prompt(covered)).strip()
+        if steps_reply.upper() != "NONE":
+            next_steps = grounded_text(steps_reply, covered, max_sentences=2)
+        print("\nnext steps reply:", steps_reply, "\n -> grounded against the answers:", next_steps)
 
-general_lines = [general or GENERAL_INFO_FALLBACK]
-for fact, url in facts:                               # = situation_facts(preface, preface_hits, chat)
-    general_lines.append(f"- {fact}" + (f"\nSource: {url}" if url else ""))
-parts = ["General information\n" + "\n".join(general_lines)]
-current_heading = None
-for sq in sub_questions:
-    if sq.heading and sq.heading != current_heading:
-        current_heading = sq.heading
-        parts.append(regarding_heading(sq.heading))
-    title = titles.get(sq.label) or _fallback_title(sq.text)
-    sq.source_url = best_source_url(sq.answer, sq.hits) if sq.answer != NOT_COVERED_TEXT else ""
-    source_line = f"\nSource: {sq.source_url}" if sq.source_url else ""
-    parts.append(f"{sq.label}. {title}\n{sq.answer}{source_line}")
-parts.append("Next steps\n" + (next_steps or NEXT_STEPS_FALLBACK))
-answer = "\n\n".join(parts)
+    general_lines = [general or GENERAL_INFO_FALLBACK]
+    for fact, url in facts:                               # = situation_facts(preface, preface_hits, chat)
+        general_lines.append(f"- {fact}" + (f"\nSource: {url}" if url else ""))
+    parts = ["General information\n" + "\n".join(general_lines)]
+    current_heading = None
+    for sq in sub_questions:
+        if sq.heading and sq.heading != current_heading:
+            current_heading = sq.heading
+            parts.append(regarding_heading(sq.heading))
+        title = titles.get(sq.label) or _fallback_title(sq.text)
+        sq.source_url = best_source_url(sq.answer, sq.hits) if sq.answer != NOT_COVERED_TEXT else ""
+        source_line = f"\nSource: {sq.source_url}" if sq.source_url else ""
+        parts.append(f"{sq.label}. {title}\n{sq.answer}{source_line}")
+    parts.append("Next steps\n" + (next_steps or NEXT_STEPS_FALLBACK))
+    answer = "\n\n".join(parts)
 print("\n================ assembled answer (before the guards)\n" + answer)
 
 # %% [11b] look inside best_source_url() for ONE sub-question  multipart.py:230
@@ -341,8 +349,8 @@ print("chosen:", sq.source_url or "(none)")
 # %% [12] MULTI - answer guards, in answer_question's order  src/retrieval/retrieval.py:826-831
 assert MULTI
 from src.retrieval.retrieval import (
-    _expand_semester_abbreviations, _ensure_related_entry_facts_included, _strip_fabricated_amounts, _strip_fabricated_ects_conversion,
-    _strip_false_acknowledgment_of_user_details)
+    _expand_semester_abbreviations, _ensure_related_entry_facts_included, _strip_fabricated_amounts,
+    _strip_fabricated_ects_conversion, _strip_false_acknowledgment_of_user_details, _strip_urls_from_text)
 
 for name, guard in [
     ("_strip_fabricated_amounts", lambda a: _strip_fabricated_amounts(hits, a)),
@@ -350,6 +358,7 @@ for name, guard in [
     ("_strip_false_acknowledgment_of_user_details", lambda a: _strip_false_acknowledgment_of_user_details(a, QUESTION)),
     ("_ensure_related_entry_facts_included", lambda a: _ensure_related_entry_facts_included(a, general_hits)),
     ("_expand_semester_abbreviations", lambda a: _expand_semester_abbreviations(a)),
+    ("_strip_urls_from_text", lambda a: _strip_urls_from_text(a)),
 ]:
     new = guard(answer)
     print(f"{name}: {'changed' if new != answer else 'no change'}")
@@ -362,9 +371,10 @@ print("\n================ FINAL ANSWER\n" + final_answer)
 # %% [13] SINGLE - the single-question path  src/retrieval/retrieval.py:837-852
 assert not MULTI, "multi-part question -> cells 6-12"
 from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, build_prompt
-from src.retrieval.multipart import NOT_COVERED_TEXT, grounded_lines
+from src.retrieval.multipart import NOTHING_COVERED_TEXT, grounded_lines
 from src.retrieval.retrieval import (
     _chat, _ensure_mandatory_module_list_complete, _ensure_related_entry_facts_included, _expand_semester_abbreviations,
+    _strip_urls_from_text,
     _strip_fabricated_amounts, _strip_fabricated_ects_conversion, _strip_false_acknowledgment_of_user_details)
 
 chat_prompt = build_prompt(QUESTION, hits)
@@ -374,7 +384,7 @@ dropped = []
 answer = "" if SUBQUESTION_NOT_ANSWERED in raw_answer else grounded_lines(
     raw_answer, "\n".join(h.text for h in hits), dropped=dropped)
 print("\ndropped by grounding:", dropped)
-answer = answer or NOT_COVERED_TEXT
+answer = answer or NOTHING_COVERED_TEXT          # not-covered sentence + admission office e-mail
 for name, guard in [
     ("_strip_fabricated_amounts", lambda a: _strip_fabricated_amounts(hits, a)),
     ("_strip_fabricated_ects_conversion", lambda a: _strip_fabricated_ects_conversion(a)),
@@ -382,6 +392,7 @@ for name, guard in [
     ("_ensure_mandatory_module_list_complete", lambda a: _ensure_mandatory_module_list_complete(QUESTION, hits, a)),
     ("_ensure_related_entry_facts_included", lambda a: _ensure_related_entry_facts_included(a, hits)),
     ("_expand_semester_abbreviations", lambda a: _expand_semester_abbreviations(a)),
+    ("_strip_urls_from_text", lambda a: _strip_urls_from_text(a)),
 ]:
     new = guard(answer)
     print(f"{name}: {'changed' if new != answer else 'no change'}")
@@ -402,8 +413,10 @@ print("(text_amount_match, amount_match, answer_support, category_match, rerank)
 for s in result.sources:
     print(_score_primary_source_candidate(s, result.categories_used, QUESTION, result.answer,
                                           doc_freq, len(result.sources)), s.url or s.source)
-# a multi-part answer gets no chip under the whole answer (every item has its own link)
-primary = None if MULTI else _select_primary_source(result, QUESTION)
+# a multi-part answer gets no chip under the whole answer (every item has its own link);
+# nor does an answer where nothing was covered (only the not-covered text + e-mail)
+from src.retrieval.multipart import NOTHING_COVERED_TEXT
+primary = None if MULTI or result.answer == NOTHING_COVERED_TEXT else _select_primary_source(result, QUESTION)
 print("\nchip:", primary)
 # _persist_exchange(...) is skipped: it writes the chat history
 

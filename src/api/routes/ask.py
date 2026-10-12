@@ -7,7 +7,7 @@ from src.api.deps import DeviceSession, get_device_and_session
 from src.api.schemas import AskRequest, AskResponse, PrimarySource
 from src.config import settings
 from src.ingestion.ingestion import ensure_ingested
-from src.retrieval.multipart import answer_support, document_frequencies, embedded_url
+from src.retrieval.multipart import NOTHING_COVERED_TEXT, answer_support, document_frequencies, embedded_url
 from src.retrieval.retrieval import EmptyCollectionError, answer_question
 from src.services.db import ensure_session, insert_message
 from src.services.gpa_conversion import try_answer_gpa_conversion
@@ -186,7 +186,12 @@ def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session
         # A multi-part answer cites a source under every item; one extra chip for the whole
         # answer would just repeat the link of whichever item happened to score best
         # (observed: the German course PDF under the 7-part answer).
-        primary_source = None if result.multipart else _select_primary_source(result, request.query)
+        # Nothing covered: the reply is only the not-covered text + contact, so no source chip.
+        primary_source = (
+            None
+            if result.multipart or result.answer == NOTHING_COVERED_TEXT
+            else _select_primary_source(result, request.query)
+        )
         ask_response = AskResponse(
             question=request.query,
             answer=result.answer,

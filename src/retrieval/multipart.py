@@ -46,6 +46,13 @@ NOT_COVERED_TEXT = (
     "Please contact the responsible office or your programme coordinator directly."
 )
 
+# The whole question got no grounded answer (every item not covered, or a single question
+# with nothing grounded, or no chunk passed the threshold): the reply is this text ONCE,
+# instead of the full layout repeating NOT_COVERED_TEXT under every item. The e-mail
+# address was given by the project owner (2026-10-12); keep it verbatim.
+ADMISSION_OFFICE_EMAIL = "admission@uni-trier.de"
+NOTHING_COVERED_TEXT = f"{NOT_COVERED_TEXT}\nAdmission Office: {ADMISSION_OFFICE_EMAIL}"
+
 # "1. Is ..." / "2) For ..." - a number at the start or after whitespace, then an uppercase word.
 _NUMBER_MARKER = re.compile(r"(?:^|(?<=\s))(\d{1,2})[.)]\s+(?=[A-Z])")
 # A short trailing "heading:" such as "Questions about my study plan:". It starts after
@@ -512,7 +519,14 @@ def assemble_answer(
 ) -> str:
     """Fixed layout, built in code. The three small generated parts are validated too:
     titles (2-8 words, else the sub-question itself), General information (only what
-    the user's own message says) and Next steps (only what the validated answers say)."""
+    the user's own message says) and Next steps (only what the validated answers say).
+    If NO item is covered, the reply is NOTHING_COVERED_TEXT alone (said once)."""
+    if all(sq.answer == NOT_COVERED_TEXT for sq in sub_questions):
+        # nothing answered at all: one message, no layout, no extra model calls
+        for sq in sub_questions:
+            sq.source_url = ""
+        logger.info("[multipart 5/5] no item covered - answering NOTHING_COVERED_TEXT once")
+        return NOTHING_COVERED_TEXT
     labels = [sq.label for sq in sub_questions]
     titles = _parse_titles(chat(build_titles_prompt([(sq.label, sq.text) for sq in sub_questions])), labels)
 

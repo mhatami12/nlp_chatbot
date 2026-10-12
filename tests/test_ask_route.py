@@ -171,3 +171,25 @@ def test_multipart_answer_has_no_chip_for_the_whole_answer():
         response = client.post("/api/ask", json={"query": "1. How many credits? 2. When?"})
     assert response.status_code == 200
     assert response.json()["source"] is None and response.json()["primary_source"] is None
+
+
+def test_not_covered_answer_has_no_chip():
+    # nothing covered: the reply is only the not-covered sentence + the admission office
+    # e-mail; a source chip under it would point at a page that did not answer the question
+    from src.retrieval.multipart import NOTHING_COVERED_TEXT
+
+    result = AnswerResult(
+        answer=NOTHING_COVERED_TEXT,
+        prompt="prompt",
+        sources=[SourceHit(text="unrelated", source="https://example.com/a", url="https://example.com/a",
+                           distance=1.0)],
+    )
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.ensure_ingested"), \
+         patch("src.api.routes.ask.answer_question", return_value=result), \
+         patch("src.api.routes.ask._persist_exchange"):
+        response = client.post("/api/ask", json={"query": "Can I bring my dog to the exam?"})
+    assert response.status_code == 200
+    assert response.json()["answer"].endswith("Admission Office: admission@uni-trier.de")
+    assert response.json()["source"] is None and response.json()["primary_source"] is None

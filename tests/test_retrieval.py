@@ -112,6 +112,7 @@ def test_ects_guard_drops_conversion_but_keeps_line_breaks():
 # --- multi-part questions ----------------------------------------------------------
 from src.retrieval.multipart import (  # noqa: E402
     NOT_COVERED_TEXT,
+    NOTHING_COVERED_TEXT,
     SubQuestion,
     answer_multipart,
     grounded_text,
@@ -233,10 +234,12 @@ def test_answer_multipart_respects_not_answered_reply():
         return SUBQUESTION_NOT_ANSWERED
 
     answer = answer_multipart("I am an admitted MSc student.", subs, fake_chat)
-    assert answer.count(NOT_COVERED_TEXT) == 3
-    assert "1. Is it possible to follow these modules online?\n" in answer     # fallback title
-    assert answer.endswith("Next steps\nFor anything not covered above, please contact the responsible "
-                           "office or your programme coordinator directly.")
+    # nothing covered at all -> the not-covered sentence ONCE + the admission office e-mail,
+    # no layout with the same sentence under every item
+    assert answer == NOTHING_COVERED_TEXT
+    assert answer.count(NOT_COVERED_TEXT) == 1
+    assert answer.endswith("\nAdmission Office: admission@uni-trier.de")
+    assert all(sq.source_url == "" for sq in subs)
 
 
 from src.retrieval.multipart import decompose_question, run_multipart_pipeline  # noqa: E402
@@ -432,6 +435,8 @@ def test_general_information_adds_grounded_facts_about_the_situation():
     _, subs = split_sub_questions(STUDENT_EMAIL)
     for sq in subs:
         sq.hits = []
+    # one item answered (with nothing answered the reply is NOTHING_COVERED_TEXT alone)
+    subs[1].hits = [_hit("No. Subsequent registration is not possible.")]
 
     def fake_chat(prompt):
         if "short title" in prompt.system:
@@ -441,6 +446,10 @@ def test_general_information_adds_grounded_facts_about_the_situation():
         if "give the ONE fact" in prompt.system:
             return ("The university does not issue late-arrival letters for visa purposes.\n"
                     "You can follow all lectures online from home.")          # invented -> dropped
+        if "action-oriented" in prompt.system:
+            return "NONE"
+        if "register" in prompt.user:
+            return "No. Subsequent registration is not possible."
         return "NONE"
 
     answer = answer_multipart("I am an admitted MSc student with a visa delay.", subs, fake_chat, [letters])
@@ -581,3 +590,21 @@ def test_second_part_repeating_the_first_is_not_repeated():
     ]
     validate_grounding([sq])
     assert sq.answer.count("14 days") == 1
+
+
+def test_strip_urls_from_text_keeps_labels_and_source_lines():
+    # Observed 2026-10-12: the model copied manual-qa:23's markdown link into its sentence
+    from src.retrieval.retrieval import _strip_urls_from_text as strip
+    answer = ("If you are dealing with this situation, contact the Admissions Office ([Trier University "
+              "Student Secretariat / Admissions Office](https://www.uni-trier.de/en/studies/during-your-studies/"
+              "organizing-your-studies/re-registration)) directly.")
+    assert strip(answer) == ("If you are dealing with this situation, contact the Admissions Office (Trier "
+                             "University Student Secretariat / Admissions Office) directly.")
+    assert strip("1. Exams\nNo.\nSource: https://x.de/faq") == "1. Exams\nNo.\nSource: https://x.de/faq"
+    assert strip("For details, see https://www.uni-trier.de/en/x.") == "For details."
+    assert strip("The page (https://x.de/p) lists all dates.") == "The page lists all dates."
+    assert strip("Use the template https://github.com/a/b for your thesis.") == "Use the template for your thesis."
+    assert strip("Write to [admission@uni-trier.de](mailto:admission@uni-trier.de).") == "Write to admission@uni-trier.de."
+    assert strip("- one\n- https://x.de/only\n- two") == "- one\n- two"
+    # lines without a URL are not touched at all (verbatim quotes stay verbatim)
+    assert strip("Admission Office: admission@uni-trier.de\n(Sem.: Wi )") == "Admission Office: admission@uni-trier.de\n(Sem.: Wi )"
