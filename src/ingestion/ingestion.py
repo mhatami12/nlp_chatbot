@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 from src.chunking.chunking import (
     chunk_text,
     extract_audience_specific_notes,
-    extract_english_proficiency_facts,
     extract_fee_facts,
     extract_module_list_facts,
     extract_program_duration_facts,
@@ -22,7 +21,12 @@ from src.retrieval.corpus_frequency import invalidate_cache as invalidate_corpus
 # its expected pattern isn't found, so most documents are unaffected.
 # extract_fee_facts is handled separately (see ingest_documents) since it scans
 # across all documents rather than one page at a time.
-PER_DOCUMENT_FACT_EXTRACTORS = [extract_english_proficiency_facts, extract_module_list_facts]
+# extract_english_proficiency_facts is no longer used (2026-10-12): it was written when the
+# proof-of-English page was cut into many small fragments. With section-aware chunking the page
+# is 3 chunks in page order, and the synthesized summary (with wording not on the page, e.g.
+# "accepted as proof with no additional score requirement", and without the MOI rule) became
+# the chunk the model answered from - dropping MOI, the TOEFL report rules and the exemptions.
+PER_DOCUMENT_FACT_EXTRACTORS = [extract_module_list_facts]
 
 if TYPE_CHECKING:
     import chromadb
