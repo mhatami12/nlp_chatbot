@@ -319,15 +319,32 @@ _LIST_MARKER = re.compile(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+")
 
 def grounded_lines(text: str, support: str, dropped: list[str] | None = None) -> str:
     """Like grounded_text, but keeps the answer's line structure: every line (with its
-    "- " / "1. " marker) keeps only its grounded sentences; emptied lines disappear."""
+    "- " / "1. " marker) keeps only its grounded sentences; emptied lines disappear.
+
+    A list whose lead-in sentence was dropped is dropped as a whole: its items would stand
+    alone without saying what they are. Observed 2026-10-12 (Chinese Literature
+    eligibility question): the intro of a second list was dropped as ungrounded and one
+    item, "- Your motivation for pursuing the Natural Language Processing program", was
+    left hanging at the end of the answer."""
+    dropped = dropped if dropped is not None else []
     out = []
+    lead_in_dropped = False
     for line in text.splitlines():
         if not line.strip():
             if out and out[-1] != "":
                 out.append("")
             continue
         marker = m.group(0) if (m := _LIST_MARKER.match(line)) else ""
-        kept = grounded_text(line[len(marker):], support, max_sentences=50, dropped=dropped)
+        if marker and lead_in_dropped:
+            logger.info("Dropping list item whose lead-in sentence was dropped: %r", line.strip())
+            dropped.append(line[len(marker):].strip())
+            continue
+        line_dropped: list[str] = []
+        kept = grounded_text(line[len(marker):], support, max_sentences=50, dropped=line_dropped)
+        dropped.extend(line_dropped)
+        if not marker:
+            # the line's LAST sentence is the one that introduces a list below it
+            lead_in_dropped = bool(line_dropped) and " ".join(line.split()).endswith(line_dropped[-1])
         if kept:
             out.append(marker + kept)
     return "\n".join(out).strip()

@@ -608,3 +608,26 @@ def test_strip_urls_from_text_keeps_labels_and_source_lines():
     assert strip("- one\n- https://x.de/only\n- two") == "- one\n- two"
     # lines without a URL are not touched at all (verbatim quotes stay verbatim)
     assert strip("Admission Office: admission@uni-trier.de\n(Sem.: Wi )") == "Admission Office: admission@uni-trier.de\n(Sem.: Wi )"
+
+
+def test_grounded_lines_drops_a_list_whose_lead_in_was_dropped():
+    # Observed 2026-10-12: one item of a list was left hanging at the end of the answer
+    from src.retrieval.multipart import grounded_lines
+    context = ("The program requires a Bachelor's degree in one of the following subjects: "
+               "Computational linguistics (minimum grade 2.5). Computer science (minimum grade 2.3). "
+               "Applicants submit a letter about their motivation for pursuing the Natural Language "
+               "Processing program.")
+    reply = ("The program requires a Bachelor's degree in one of the following subjects:\n"
+             "- Computational linguistics (minimum grade 2.5)\n"
+             "- Computer science (minimum grade 2.3)\n\n"
+             "Your Chinese Literature background makes you a strong candidate if you highlight:\n"
+             "- Your motivation for pursuing the Natural Language Processing program\n"
+             "- Your knowledge of Python")
+    dropped = []
+    answer = grounded_lines(reply, context, dropped=dropped)
+    assert answer == ("The program requires a Bachelor's degree in one of the following subjects:\n"
+                      "- Computational linguistics (minimum grade 2.5)\n"
+                      "- Computer science (minimum grade 2.3)")
+    assert "Your motivation for pursuing the Natural Language Processing program" in dropped
+    # a list without any lead-in line keeps its grounded items
+    assert grounded_lines("- Computer science (minimum grade 2.3)", context) == "- Computer science (minimum grade 2.3)"
