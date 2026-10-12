@@ -200,7 +200,7 @@ print(f"\nmerged hits (used by the guards and the source chip): {len(hits)}")
 # one model call per question part: "Can I still register ...? Are there any deadlines ...?" = 2 parts
 assert MULTI
 from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, build_subquestion_prompt
-from src.retrieval.multipart import question_parts
+from src.retrieval.multipart import QUOTE_FALLBACK_MIN_SCORE, question_parts, quote_relevant_context
 from src.retrieval.retrieval import _chat
 
 for sq in sub_questions:
@@ -212,8 +212,13 @@ for sq in sub_questions:
     for part in question_parts(sq.text):
         prompt = build_subquestion_prompt(sq.text, sq.hits, part)
         reply = _chat(prompt).strip()
-        sq.part_answers.append((part, "" if SUBQUESTION_NOT_ANSWERED in reply else reply))
         print(f"Q{sq.label} part: {part}\n   -> {reply}")
+        if SUBQUESTION_NOT_ANSWERED in reply:
+            # second call only if a chunk has rerank score >= QUOTE_FALLBACK_MIN_SCORE
+            reply = quote_relevant_context(part, sq.hits, _chat)
+            print(f"   NOT_ANSWERED -> quote fallback (scores {[round(h.distance, 2) for h in sq.hits]}, "
+                  f"min {QUOTE_FALLBACK_MIN_SCORE}): {reply!r}")
+        sq.part_answers.append((part, reply))
     sq.raw_answer = " ".join(r for _, r in sq.part_answers if r)
 # print(prompt.as_text())     # the last prompt, if you want to see it
 
@@ -380,6 +385,10 @@ from src.retrieval.retrieval import (
 chat_prompt = build_prompt(QUESTION, hits)
 raw_answer = _chat(chat_prompt)
 print("model:", raw_answer)
+if SUBQUESTION_NOT_ANSWERED in raw_answer:
+    from src.retrieval.multipart import quote_relevant_context
+    raw_answer = quote_relevant_context(QUESTION, hits, _chat) or raw_answer
+    print("NOT_ANSWERED -> quote fallback:", raw_answer)
 dropped = []
 answer = "" if SUBQUESTION_NOT_ANSWERED in raw_answer else grounded_lines(
     raw_answer, "\n".join(h.text for h in hits), dropped=dropped)

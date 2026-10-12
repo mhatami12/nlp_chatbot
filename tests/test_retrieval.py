@@ -631,3 +631,40 @@ def test_grounded_lines_drops_a_list_whose_lead_in_was_dropped():
     assert "Your motivation for pursuing the Natural Language Processing program" in dropped
     # a list without any lead-in line keeps its grounded items
     assert grounded_lines("- Computer science (minimum grade 2.3)", context) == "- Computer science (minimum grade 2.3)"
+
+
+def test_not_answered_with_clearly_relevant_context_quotes_the_relevant_sentences():
+    # Observed 2026-10-12: the three proof-of-English chunks (rerank 3.63 / 3.06 / 2.71) came
+    # back NOT_ANSWERED for "Would a Bachelor's degree completed in English count as sufficient
+    # proof of English proficiency?" - the page states the rule but no literal yes/no
+    from src.retrieval.multipart import SubQuestion, generate_answers, validate_grounding
+    proof = SourceHit(text="Proof of English language proficiency: All applicants to ETMs have to provide a proof "
+                           "of their English language proficiency. A MOI (mode of instruction) letter / paper is "
+                           "not sufficient.", source="proof", distance=3.63)
+    unrelated = SourceHit(text="Q: Do you offer any German classes prior to starting the studies? A: No.",
+                          source="faq", distance=-7.48)
+    calls = []
+
+    def fake_chat(prompt):
+        calls.append(prompt.system)
+        if "Copy, word for word" in prompt.system:
+            assert "German classes" not in prompt.system          # only the high-scoring chunks
+            return "A MOI (mode of instruction) letter / paper is not sufficient."
+        return SUBQUESTION_NOT_ANSWERED
+
+    q = "Would a Bachelor's degree completed in English count as sufficient proof of English proficiency?"
+    sq = SubQuestion(label="2", text=q)
+    sq.hits = [proof, unrelated]
+    generate_answers([sq], fake_chat)
+    validate_grounding([sq])
+    assert sq.answer == "A MOI (mode of instruction) letter / paper is not sufficient."
+    assert len(calls) == 2
+
+    # low scores only: no second call, the item stays "not covered"
+    calls.clear()
+    low = SubQuestion(label="1", text="Is there a minimum GPA requirement for non-EU degree holders?")
+    low.hits = [unrelated]
+    generate_answers([low], fake_chat)
+    validate_grounding([low])
+    assert low.answer == NOT_COVERED_TEXT
+    assert len(calls) == 1

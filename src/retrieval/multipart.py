@@ -31,6 +31,7 @@ from src.prompts.prompts import (
     ChatPrompt,
     build_general_info_prompt,
     build_next_steps_prompt,
+    build_relevant_quote_prompt,
     build_situation_facts_prompt,
     build_subquestion_prompt,
     build_titles_prompt,
@@ -436,6 +437,11 @@ def retrieve_contexts(
         logger.info("[multipart 2/5] Q%s: %d chunk(s)%s - %r", sq.label, len(sq.hits),
                     f" (focused from {len(hits)} on {name_bigrams(sq.text)})" if len(sq.hits) < len(hits) else "",
                     sq.text)
+        # which chunks the model will see for this item (to tell a retrieval miss from a
+        # model NOT_ANSWERED when an item comes back "not covered")
+        for hit in sq.hits:
+            logger.info("[multipart 2/5]   Q%s context: %s | score %s | %s", sq.label,
+                        hit.chunk_id or hit.url or hit.source, hit.distance, " ".join(hit.text.split())[:150])
 
 
 # --- stage 3: one answer per sub-question ---------------------------------------------------
@@ -447,9 +453,32 @@ def question_parts(text: str) -> list[str]:
     return parts if len(parts) >= 2 else [text]
 
 
+# A NOT_ANSWERED reply although the reranker scored the context as clearly about the question.
+# Observed 2026-10-12: "Would a Bachelor's degree completed in English count as sufficient proof
+# of English proficiency?" got exactly the three proof-of-English chunks (rerank 3.63 / 3.06 /
+# 2.71); the page states the rule ("A MOI (mode of instruction) letter / paper is not
+# sufficient", the exemptions) but no literal yes/no, so the strict per-item prompt gave up.
+# Second call: quote the relevant sentences word for word; grounding still checks them. Below
+# this score (the unrelated FAQ chunk of the same message scored -7.48) "not covered" stays.
+QUOTE_FALLBACK_MIN_SCORE = 2.0
+
+
+def quote_relevant_context(question: str, hits: list[SourceHit], chat: Callable[[ChatPrompt], str]) -> str:
+    """The context sentences relevant to the question, quoted by the model, or "" when no hit
+    scores at least QUOTE_FALLBACK_MIN_SCORE or the model finds nothing relevant."""
+    relevant = [h for h in hits if (h.distance or 0.0) >= QUOTE_FALLBACK_MIN_SCORE]
+    if not relevant:
+        return ""
+    reply = chat(build_relevant_quote_prompt(question, relevant)).strip()
+    logger.info("NOT_ANSWERED, but %d chunk(s) scored >= %.1f - quote fallback reply: %r",
+                len(relevant), QUOTE_FALLBACK_MIN_SCORE, reply)
+    return "" if SUBQUESTION_NOT_ANSWERED in reply else reply
+
+
 def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str]) -> None:
     """context_i -> answer_i, one model call per question part (see question_parts).
-    No context -> no call at all."""
+    No context -> no call at all. NOT_ANSWERED with a clearly relevant context -> one more
+    call that quotes the relevant sentences (quote_relevant_context)."""
     for sq in sub_questions:
         sq.part_answers = []
         if not sq.hits:
@@ -457,7 +486,9 @@ def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPromp
             continue
         for part in question_parts(sq.text):
             reply = chat(build_subquestion_prompt(sq.text, sq.hits, part)).strip()
-            sq.part_answers.append((part, "" if SUBQUESTION_NOT_ANSWERED in reply else reply))
+            if SUBQUESTION_NOT_ANSWERED in reply:
+                reply = quote_relevant_context(part, sq.hits, chat)
+            sq.part_answers.append((part, reply))
         sq.raw_answer = " ".join(r for _, r in sq.part_answers if r)
         logger.info("[multipart 3/5] Q%s raw answer: %r", sq.label, sq.raw_answer or SUBQUESTION_NOT_ANSWERED)
 

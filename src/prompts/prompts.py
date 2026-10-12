@@ -136,6 +136,23 @@ def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str
     return ChatPrompt(system=system, user=user)
 
 
+def build_relevant_quote_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
+    """Second try after NOT_ANSWERED when the reranker scored the context as clearly about the
+    question (see multipart.quote_relevant_context): the context states the rule but not a
+    literal yes/no, so the model is asked to quote the relevant sentences instead of judging.
+    No NOT_ANSWERED option here: offered one, the 3B model used it again (2026-10-12); the
+    reranker score already says the context is relevant, and grounding checks every sentence."""
+    context = format_context(hits)
+    system = (
+        "The context below is about the student's question but may not answer it with a direct "
+        "yes or no. Copy, word for word, the one to three sentences or list items from the context "
+        "that are most relevant to the question, in the order they appear in the context. Do not "
+        "answer yes or no, do not add, combine or reword anything, and do not use Markdown.\n"
+        f"Context:\n{context}"
+    )
+    return ChatPrompt(system=system, user=question)
+
+
 def build_titles_prompt(sub_questions: list[tuple[str, str]]) -> ChatPrompt:
     numbered = "\n".join(f"{label}. {text}" for label, text in sub_questions)
     system = (

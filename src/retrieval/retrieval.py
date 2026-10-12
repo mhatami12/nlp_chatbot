@@ -45,6 +45,7 @@ from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, ChatPrompt, build_prom
 from src.retrieval.multipart import (
     NOTHING_COVERED_TEXT,
     answer_multipart,
+    quote_relevant_context,
     decompose_question,
     grounded_lines,
     is_multipart,
@@ -977,6 +978,9 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
         # their lines). Nothing grounded left -> NOTHING_COVERED_TEXT instead of a guess.
         chat_prompt = build_prompt(question, hits)
         raw_answer = _chat(chat_prompt)
+        if SUBQUESTION_NOT_ANSWERED in raw_answer:
+            # clearly relevant context but no literal answer: quote it (see multipart.py)
+            raw_answer = quote_relevant_context(question, hits, _chat) or raw_answer
         dropped: list[str] = []
         answer = (
             ""
