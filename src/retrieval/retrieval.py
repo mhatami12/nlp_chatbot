@@ -81,6 +81,7 @@ class AnswerResult:
     prompt: str
     sources: list[SourceHit]
     categories_used: list[str] = None
+    multipart: bool = False       # answered item by item - every item carries its own "Source:" link
 
     def __post_init__(self):
         if self.categories_used is None:
@@ -947,4 +948,5 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
         prompt=prompt_text,
         sources=hits,
         categories_used=categories_used,
+        multipart=bool(sub_questions),
     )

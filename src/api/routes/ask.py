@@ -183,7 +183,10 @@ def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session
             len(result.sources),
             result.categories_used,
         )
-        primary_source = _select_primary_source(result, request.query)
+        # A multi-part answer cites a source under every item; one extra chip for the whole
+        # answer would just repeat the link of whichever item happened to score best
+        # (observed: the German course PDF under the 7-part answer).
+        primary_source = None if result.multipart else _select_primary_source(result, request.query)
         ask_response = AskResponse(
             question=request.query,
             answer=result.answer,

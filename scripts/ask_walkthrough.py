@@ -220,14 +220,18 @@ for sq in sub_questions:
 
 # %% [9] MULTI - validate_grounding(), opened  src/retrieval/multipart.py
 assert MULTI
-from src.retrieval.multipart import NOT_COVERED_PART_TEXT, NOT_COVERED_TEXT, MIN_SUPPORT, grounded_text
+from src.retrieval.multipart import (NOT_COVERED_PART_TEXT, NOT_COVERED_TEXT, MIN_SUPPORT, _SENTENCE_BOUNDARY,
+                                     _repeats, grounded_text)
 
 for sq in sub_questions:
     sq.dropped = []
     parts = sq.part_answers or ([(sq.text, sq.raw_answer)] if sq.raw_answer else [])
-    answered, missing = [], []
+    answered, missing, kept_sentences = [], [], []
     for part, reply in parts:
         grounded = grounded_text(reply, sq.context, dropped=sq.dropped) if reply else ""
+        new = [x for x in _SENTENCE_BOUNDARY.split(grounded) if x and not _repeats(x, kept_sentences)]
+        kept_sentences += new                          # a sentence repeating an earlier part is dropped
+        grounded = " ".join(new)
         (answered if grounded else missing).append(grounded or part)
     if answered and missing and len(parts) > 1:
         answered += [f'{NOT_COVERED_PART_TEXT}"{part}"' for part in missing]
@@ -237,16 +241,19 @@ for sq in sub_questions:
         print("   dropped:", s_)
 
 # %% [9b] look inside grounded_text() for ONE sub-question  multipart.py:258
-# the two checks it makes per sentence: unsupported_facts() (rule a) and support_ratio() (rule b)
+# the checks it makes per sentence: unsupported_facts() (rule a), support_ratio() (rule b),
+# unsupported_yes_no() (rule d: "Yes"/"No" the context never says)
 assert MULTI
-from src.retrieval.multipart import MIN_SUPPORT, _SENTENCE_BOUNDARY, support_ratio, unsupported_facts, content_words, word_set
+from src.retrieval.multipart import (MIN_SUPPORT, _SENTENCE_BOUNDARY, content_words, support_ratio,
+                                     unsupported_facts, unsupported_yes_no, word_set)
 
 sq = sub_questions[0]                                 # <- choose the sub-question
 for sentence in _SENTENCE_BOUNDARY.split(" ".join(sq.raw_answer.split())):
     facts = unsupported_facts(sentence, sq.context)
     ratio = support_ratio(sentence, sq.context)
     missing = [w for w in content_words(sentence) if w not in word_set(sq.context)]
-    verdict = "DROP" if facts or ratio < MIN_SUPPORT else "KEEP"
+    yes_no = unsupported_yes_no(sentence, sq.context)
+    verdict = "DROP" if facts or ratio < MIN_SUPPORT or yes_no else "KEEP"
     print(f"{verdict}  facts not in context={facts}  support={ratio:.2f}  missing={missing}\n      {sentence}")
 # (grounded_text also strips "Explanation:"/"Answer:" labels, skips questions, keeps
 #  "sources do not cover ..." sentences and stops after max_sentences=3)
@@ -395,7 +402,8 @@ print("(text_amount_match, amount_match, answer_support, category_match, rerank)
 for s in result.sources:
     print(_score_primary_source_candidate(s, result.categories_used, QUESTION, result.answer,
                                           doc_freq, len(result.sources)), s.url or s.source)
-primary = _select_primary_source(result, QUESTION)
+# a multi-part answer gets no chip under the whole answer (every item has its own link)
+primary = None if MULTI else _select_primary_source(result, QUESTION)
 print("\nchip:", primary)
 # _persist_exchange(...) is skipped: it writes the chat history
 
