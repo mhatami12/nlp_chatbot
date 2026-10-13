@@ -518,16 +518,26 @@ def validate_grounding(sub_questions: list[SubQuestion]) -> None:
         parts = sq.part_answers or ([(sq.text, sq.raw_answer)] if sq.raw_answer else [])
         answered, missing, kept_sentences = [], [], []
         for part, reply in parts:
-            grounded = grounded_text(reply, sq.context, dropped=sq.dropped) if reply else ""
+            # line by line, so a quoted list keeps its items on their own lines (2026-10-13: the
+            # proof-of-English exemptions came out as one line "... is met: - Native speaker ...
+            # - Two years ...")
+            grounded = grounded_lines(reply, sq.context, dropped=sq.dropped) if reply else ""
             # the parts of one item share a context, so the second answer often repeats the
             # first one in other words (observed: the exam deadlines twice) - keep it once
-            new = [x for x in _SENTENCE_BOUNDARY.split(grounded) if x and not _repeats(x, kept_sentences)]
-            kept_sentences += new
-            grounded = " ".join(new)
+            lines = []
+            for line in grounded.splitlines():
+                marker = m.group(0) if (m := _LIST_MARKER.match(line)) else ""
+                new = [x for x in _SENTENCE_BOUNDARY.split(line[len(marker):])
+                       if x and not _repeats(x, kept_sentences)]
+                kept_sentences += new
+                if new:
+                    lines.append(marker + " ".join(new))
+            grounded = "\n".join(lines)
             (answered if grounded else missing).append(grounded or part)
         if answered and missing and len(parts) > 1:
             answered += [f'{NOT_COVERED_PART_TEXT}"{part}"' for part in missing]
-        sq.answer = " ".join(answered) if answered else NOT_COVERED_TEXT
+        joiner = "\n" if any("\n" in a for a in answered) else " "
+        sq.answer = joiner.join(answered) if answered else NOT_COVERED_TEXT
         logger.info("[multipart 4/5] Q%s: %s, %d sentence(s) dropped", sq.label,
                     f"grounded ({len(parts) - len(missing)}/{len(parts) or 1} part(s))" if answered else "NOT COVERED",
                     len(sq.dropped))

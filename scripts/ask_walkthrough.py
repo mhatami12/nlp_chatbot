@@ -225,22 +225,30 @@ for sq in sub_questions:
 
 # %% [9] MULTI - validate_grounding(), opened  src/retrieval/multipart.py
 assert MULTI
-from src.retrieval.multipart import (NOT_COVERED_PART_TEXT, NOT_COVERED_TEXT, MIN_SUPPORT, _SENTENCE_BOUNDARY,
-                                     _repeats, grounded_text)
+from src.retrieval.multipart import (NOT_COVERED_PART_TEXT, NOT_COVERED_TEXT, MIN_SUPPORT, _LIST_MARKER,
+                                     _SENTENCE_BOUNDARY, _repeats, grounded_lines, grounded_text)
 
 for sq in sub_questions:
     sq.dropped = []
     parts = sq.part_answers or ([(sq.text, sq.raw_answer)] if sq.raw_answer else [])
     answered, missing, kept_sentences = [], [], []
     for part, reply in parts:
-        grounded = grounded_text(reply, sq.context, dropped=sq.dropped) if reply else ""
-        new = [x for x in _SENTENCE_BOUNDARY.split(grounded) if x and not _repeats(x, kept_sentences)]
-        kept_sentences += new                          # a sentence repeating an earlier part is dropped
-        grounded = " ".join(new)
+        # line by line: a quoted list keeps its items on their own lines
+        grounded = grounded_lines(reply, sq.context, dropped=sq.dropped) if reply else ""
+        lines = []
+        for line in grounded.splitlines():
+            marker = m.group(0) if (m := _LIST_MARKER.match(line)) else ""
+            new = [x for x in _SENTENCE_BOUNDARY.split(line[len(marker):])
+                   if x and not _repeats(x, kept_sentences)]
+            kept_sentences += new                      # a sentence repeating an earlier part is dropped
+            if new:
+                lines.append(marker + " ".join(new))
+        grounded = "\n".join(lines)
         (answered if grounded else missing).append(grounded or part)
     if answered and missing and len(parts) > 1:
         answered += [f'{NOT_COVERED_PART_TEXT}"{part}"' for part in missing]
-    sq.answer = " ".join(answered) if answered else NOT_COVERED_TEXT
+    joiner = "\n" if any("\n" in a for a in answered) else " "
+    sq.answer = joiner.join(answered) if answered else NOT_COVERED_TEXT
     print(f"\nQ{sq.label}: {sq.answer}")
     for s_ in sq.dropped:
         print("   dropped:", s_)

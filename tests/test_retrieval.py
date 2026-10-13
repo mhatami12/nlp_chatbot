@@ -676,3 +676,36 @@ def test_parse_titles_drops_a_leftover_colon():
     reply = "1.: Course registration deadlines\n2. : Registration deadline information\n3) - **Fees**"
     assert _parse_titles(reply, ["1", "2", "3"]) == {
         "1": "Course registration deadlines", "2": "Registration deadline information", "3": "Fees"}
+
+
+def test_validate_grounding_keeps_a_quoted_list_on_separate_lines():
+    # 2026-10-13: the exemptions came out as one line "... is met: - Native speaker ... - Two years ..."
+    from src.retrieval.multipart import SubQuestion, validate_grounding
+    context = ("Applicants are exempt from providing above proof of English language proficiency if at least "
+               "one of the following conditions is met:\n"
+               "- Native speaker coming from Great Britain, North Ireland, Ireland, USA, Canada, Australia, "
+               "New Zealand or Malta\n"
+               "- Two years of full time study in an English taught program, undertaken within the past two "
+               "years, in one of these countries: Great Britain, North Ireland, Ireland, USA, Canada, Australia, "
+               "New Zealand or Malta.")
+    sq = SubQuestion(label="2", text="Would a Bachelor's degree completed in English count as proof?")
+    sq.hits = [SourceHit(text=context, source="proof", distance=3.0)]
+    sq.part_answers = [(sq.text, context)]
+    validate_grounding([sq])
+    assert sq.answer == context
+
+
+def test_not_mentioned_sentence_for_a_specific_group_passes_grounding():
+    # the per-item prompt now answers "minimum GPA for non-EU degree holders?" with the general
+    # rule plus "The available sources do not mention ..." - that sentence must survive grounding
+    from src.prompts.prompts import build_subquestion_prompt
+    from src.retrieval.multipart import grounded_text
+    context = ("Bachelor's degree in one of the following subjects:\n- computational linguistics (minimum grade 2.5)\n"
+               "- computer science (minimum grade 2.3)")
+    prompt = build_subquestion_prompt("Is there a minimum GPA requirement for non-EU degree holders?",
+                                      [SourceHit(text=context, source="nlp", distance=-8.4)])
+    assert "for all applicants or all students DOES answer" in prompt.system
+    reply = ("Applicants need a Bachelor's degree in computational linguistics (minimum grade 2.5) or computer "
+             "science (minimum grade 2.3). The available sources do not mention a separate requirement for "
+             "non-EU degree holders.")
+    assert grounded_text(reply, context) == reply

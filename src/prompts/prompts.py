@@ -115,13 +115,22 @@ def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str
     """One sub-question, or - when it asks two things ("Can I still register ...? Are there any
     deadlines ...?") - one part of it, answered from its own context. Each part gets its own
     call: asked both at once, the model (3B and 7B) replied NOT_ANSWERED for the whole item when
-    the context answered only one part (observed 2026-10-12 on items 3 and 4 of the 7-part test)."""
+    the context answered only one part (observed 2026-10-12 on items 3 and 4 of the 7-part test).
+
+    A general rule answers a question about one group (2026-10-13: "Is there a minimum GPA
+    requirement for non-EU degree holders?" got NOT_ANSWERED from 7B although the context gave
+    the minimum grades for all applicants). The "The available sources do not mention ..."
+    sentence passes grounding as a not-covered statement (_NOT_COVERED_STATEMENT)."""
     context = format_context(hits)
     system = (
         "You answer ONE question for a student of the University of Trier, using ONLY the context "
         "below. First check whether the context directly answers THIS question. A context entry "
         "that is only about a related topic (for example the application process when the question "
-        "is about lecture recordings, or a different study programme) does NOT answer it.\n"
+        "is about lecture recordings, or a different study programme) does NOT answer it. "
+        "But a rule the context states for all applicants or all students DOES answer a question about "
+        "one group of them (for example a requirement for all applicants when the question asks about "
+        "applicants from one country): give that rule, then add one sentence of the form 'The available "
+        "sources do not mention <the specific case in the question>.'\n"
         f"If the context does not answer the question, reply with exactly: {SUBQUESTION_NOT_ANSWERED}\n"
         "Otherwise reply with at most three sentences: first the direct answer, then at most two "
         "short explanations - if the context names a person or office to contact, include it. "
