@@ -31,8 +31,27 @@ def format_context(hits: list[SourceHit]) -> str:
     for n, group in enumerate(groups.values(), 1):
         if all(h.chunk_id for h in group):
             group = sorted(group, key=lambda h: _chunk_order(h.chunk_id))
-        blocks.append(f"[Source {n}]\n" + "\n".join(h.text for h in group))
+        blocks.append(f"[Source {n}]\n" + _join_page_chunks([h.text for h in group]))
     return "\n\n".join(blocks)
+
+
+def _join_page_chunks(texts: list[str]) -> str:
+    """The chunks of one page, without the lines a chunk repeats at its START from the chunks
+    before it: the "<section>:" heading every structured chunk begins with, and the list's
+    lead sentence a continuation chunk repeats (structured_html._pack). Observed 2026-10-13:
+    the proof-of-English context had "Applicants must prove ... C1 ..." and "Applicants are
+    exempt from providing above proof ..." twice each. Only leading lines are skipped, so a
+    module chunk of the study plan ("Sem.: Wi", "CP: 5" further down) is never shortened."""
+    seen: set[str] = set()
+    parts = []
+    for text in texts:
+        lines = text.split("\n")
+        start = 0
+        while start < len(lines) - 1 and lines[start].strip() in seen:
+            start += 1
+        parts.append("\n".join(lines[start:]))
+        seen.update(line.strip() for line in lines if line.strip())
+    return "\n".join(parts)
 
 
 @dataclass

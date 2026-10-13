@@ -709,3 +709,27 @@ def test_not_mentioned_sentence_for_a_specific_group_passes_grounding():
              "science (minimum grade 2.3). The available sources do not mention a separate requirement for "
              "non-EU degree holders.")
     assert grounded_text(reply, context) == reply
+
+
+def test_format_context_skips_lines_a_chunk_repeats_from_the_chunk_before():
+    # 2026-10-13: the prompt for the English-proof question had the heading and two lead
+    # sentences twice, because consecutive chunks of the page start with them again
+    from src.prompts.prompts import format_context
+    url = "https://x.de/proof"
+    c0 = ("Proof of English language proficiency:\nAll applicants to ETMs have to provide a proof.\n"
+          "Applicants must prove C1. The test must have been taken within the last three years:\n- IELTS")
+    c1 = ("Proof of English language proficiency:\nApplicants must prove C1. The test must have been taken "
+          "within the last three years:\n- TOEFL\nApplicants are exempt if one of the following conditions is met:")
+    c2 = ("Proof of English language proficiency:\nApplicants are exempt if one of the following conditions is met:\n"
+          "- Native speaker")
+    hits = [SourceHit(text=t_, source=url, url=url, chunk_id=cid, distance=1.0)    # rerank order
+            for cid, t_ in [("p_s1_001", c1), ("p_s1_002", c2), ("p_s1_000", c0)]]
+    assert format_context(hits) == (
+        "[Source 1]\nProof of English language proficiency:\nAll applicants to ETMs have to provide a proof.\n"
+        "Applicants must prove C1. The test must have been taken within the last three years:\n- IELTS\n"
+        "- TOEFL\nApplicants are exempt if one of the following conditions is met:\n- Native speaker")
+    # a later line that happens to repeat (a study-plan field) is kept
+    m1 = "Module A\nSem.: Wi\nCP: 5"
+    m2 = "Module B\nSem.: Wi\nCP: 5"
+    plan = [SourceHit(text=m, source="plan", url="plan", chunk_id=f"s_00{i}", distance=1.0) for i, m in enumerate([m1, m2])]
+    assert format_context(plan) == "[Source 1]\n" + m1 + "\n" + m2
