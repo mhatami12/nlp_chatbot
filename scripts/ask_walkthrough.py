@@ -6,54 +6,60 @@
 # function: where a cell "opens" a function, it runs that function's body line by line
 # by calling the functions IT calls, so you can see each intermediate value.
 #
-# Call hierarchy (file:line as of 2026-10-08; in IPython,  fn??  shows the current source):
+# Call hierarchy (file:line as of 2026-10-13; in IPython,  fn??  shows the current source):
 #
-#   ask()                                    src/api/routes/ask.py:151
+#   ask()                                    src/api/routes/ask.py:149
 #   ├─ get_collection()                      src/vectordb/chroma_client.py:60
 #   ├─ try_answer_gpa_conversion()           src/services/gpa_conversion.py:122
-#   ├─ ensure_ingested()                     src/ingestion/ingestion.py:362      (NOT run here: can rebuild the shared DB)
-#   ├─ answer_question()                     src/retrieval/retrieval.py:771
-#   │  ├─ retrieve()  (whole question)       src/retrieval/retrieval.py:731
-#   │  │  ├─ _build_fusion_retriever()       src/retrieval/retrieval.py:647
-#   │  │  │    VectorDistanceTaggingRetriever  :623   ChromaKeywordRetriever :542
-#   │  │  ├─ _rerank_nodes()                 src/retrieval/retrieval.py:691
+#   ├─ ensure_ingested()                     src/ingestion/ingestion.py:366      (NOT run here: can rebuild the shared DB)
+#   ├─ answer_question()                     src/retrieval/retrieval.py:911
+#   │  ├─ retrieve()  (whole question)       src/retrieval/retrieval.py:844
+#   │  │  ├─ _build_fusion_retriever()       src/retrieval/retrieval.py:759
+#   │  │  │    VectorDistanceTaggingRetriever  :714   ChromaKeywordRetriever :633
+#   │  │  ├─ _rerank_nodes()                 src/retrieval/retrieval.py:803
 #   │  │  ├─ _detect_question_categories()   src/retrieval/postprocessors.py:35
 #   │  │  ├─ CategoryFilterPostprocessor     src/retrieval/postprocessors.py:92
 #   │  │  ├─ DistanceThresholdPostprocessor  src/retrieval/postprocessors.py:55
-#   │  │  └─ _node_to_source_hit()           src/retrieval/retrieval.py:717
-#   │  ├─ decompose_question()               src/retrieval/multipart.py:77
-#   │  ├─ is_multipart()                     src/retrieval/multipart.py:117
+#   │  │  └─ _node_to_source_hit()           src/retrieval/retrieval.py:829
+#   │  ├─ decompose_question()               src/retrieval/multipart.py:86
+#   │  ├─ is_multipart()                     src/retrieval/multipart.py:126
 #   │  │
 #   │  ├─ MULTI-PART path
-#   │  │  ├─ retrieve_contexts()             src/retrieval/multipart.py:375
+#   │  │  ├─ retrieve_contexts()             src/retrieval/multipart.py:427   (logs each item's context chunks)
 #   │  │  │  ├─ retrieve()  (per sub-question)
-#   │  │  │  └─ focus_hits() -> name_bigrams()   multipart.py:355 / :343
+#   │  │  │  └─ focus_hits() -> name_bigrams()   multipart.py:407 / :395
 #   │  │  ├─ retrieve()  (preface)
-#   │  │  ├─ merge_hits()                    src/retrieval/multipart.py:121
-#   │  │  └─ answer_multipart()              src/retrieval/multipart.py:487
-#   │  │     ├─ generate_answers()           multipart.py:393  -> build_subquestion_prompt() prompts.py:87, _chat() retrieval.py:762
-#   │  │     ├─ validate_grounding()         multipart.py:405  -> grounded_text() :258 -> unsupported_facts() :252, support_ratio() :244
-#   │  │     └─ assemble_answer()            multipart.py:443
-#   │  │        ├─ build_titles_prompt() prompts.py:106 -> _chat() -> _parse_titles() multipart.py:318
-#   │  │        ├─ build_general_info_prompt() prompts.py:117 -> _chat() -> grounded_text()
-#   │  │        ├─ build_next_steps_prompt() prompts.py:143 -> _chat() -> grounded_text()
-#   │  │        ├─ situation_facts()  multipart.py:419 -> build_situation_facts_prompt() prompts.py:126,
+#   │  │  ├─ merge_hits()                    src/retrieval/multipart.py:130
+#   │  │  └─ answer_multipart()              src/retrieval/multipart.py:625
+#   │  │     ├─ generate_answers()           multipart.py:480  -> build_subquestion_prompt() prompts.py:133
+#   │  │     │                               (-> format_context() :18 -> _join_page_chunks() :38), _chat() retrieval.py:875
+#   │  │     │  └─ NOT_ANSWERED + rerank score >= 2.0 -> quote_relevant_context() multipart.py:468
+#   │  │     │                               -> build_relevant_quote_prompt() prompts.py:167, _chat()
+#   │  │     ├─ validate_grounding()         multipart.py:513  -> grounded_lines() :321 -> grounded_text() :290
+#   │  │     │                               -> unsupported_facts() :271, support_ratio() :263, unsupported_yes_no() :285
+#   │  │     └─ assemble_answer()            multipart.py:574  (nothing covered -> NOTHING_COVERED_TEXT once)
+#   │  │        ├─ build_titles_prompt() prompts.py:184 -> _chat() -> _parse_titles() multipart.py:368
+#   │  │        ├─ build_general_info_prompt() prompts.py:195 -> _chat() -> grounded_text()
+#   │  │        ├─ build_next_steps_prompt() prompts.py:221 -> _chat() -> grounded_text()
+#   │  │        ├─ situation_facts()  multipart.py:550 -> build_situation_facts_prompt() prompts.py:204,
 #   │  │        │                     _chat(), grounded_text(), best_source_url()
-#   │  │        ├─ regarding_heading() :310, _fallback_title() :329
-#   │  │        └─ best_source_url()  multipart.py:230 -> document_frequencies() :209, answer_support() :196
+#   │  │        ├─ regarding_heading() :360, _fallback_title() :381
+#   │  │        └─ best_source_url()  multipart.py:249 -> document_frequencies() :218, answer_support() :205
 #   │  │
 #   │  ├─ SINGLE-QUESTION path
-#   │  │  ├─ build_prompt()                  src/prompts/prompts.py:24
-#   │  │  ├─ _chat()
-#   │  │  └─ grounded_lines()                multipart.py:288 -> grounded_text()
+#   │  │  ├─ build_prompt()                  src/prompts/prompts.py:69
+#   │  │  ├─ _chat()  (NOT_ANSWERED -> quote_relevant_context())
+#   │  │  └─ grounded_lines()                multipart.py:321 -> grounded_text()
 #   │  │
 #   │  └─ answer guards                      src/retrieval/retrieval.py
 #   │     _strip_fabricated_amounts() :294, _strip_fabricated_ects_conversion() :347,
 #   │     _strip_false_acknowledgment_of_user_details() :418,
 #   │     _ensure_mandatory_module_list_complete() :463 (single only),
-#   │     _ensure_related_entry_facts_included() :508
-#   ├─ _select_primary_source()              src/api/routes/ask.py:66 -> _score_primary_source_candidate() :34
-#   └─ _persist_exchange()                   src/api/routes/ask.py:135             (NOT run here: writes chat history)
+#   │     _ensure_related_entry_facts_included() :508, _expand_semester_abbreviations() :570,
+#   │     _strip_urls_from_text() :610
+#   ├─ _select_primary_source()              src/api/routes/ask.py:64 -> _score_primary_source_candidate() :32
+#   │                                        (no chip for multi-part or NOTHING_COVERED_TEXT answers)
+#   └─ _persist_exchange()                   src/api/routes/ask.py:133             (NOT run here: writes chat history)
 #
 # How to use: start IPython in the project root and paste the cells one by one
 # (or run them with "Run Cell" in VS Code / PyCharm). Change QUESTION in cell 1.
@@ -97,7 +103,7 @@ Questions about my study plan:
 K = settings.default_k          # AskRequest.k default (src/api/schemas.py)
 
 
-# %% [2] ask()  src/api/routes/ask.py:151
+# %% [2] ask()  src/api/routes/ask.py:149
 from src.vectordb.chroma_client import get_collection
 from src.services.gpa_conversion import try_answer_gpa_conversion
 
@@ -107,11 +113,11 @@ print("GPA question?", gpa_answer is not None)      # not None -> ask() returns 
 # ensure_ingested(collection, settings.data_dir)    # skipped on purpose (may rebuild the shared DB)
 
 
-# %% [3] answer_question() starts  src/retrieval/retrieval.py:771
+# %% [3] answer_question() starts  src/retrieval/retrieval.py:911
 print("chunks in collection:", collection.count())  # 0 -> EmptyCollectionError
 
 
-# %% [4] retrieve(collection, QUESTION, K), opened  src/retrieval/retrieval.py:731
+# %% [4] retrieve(collection, QUESTION, K), opened  src/retrieval/retrieval.py:844
 from llama_index.core.schema import QueryBundle
 from src.retrieval.retrieval import _build_fusion_retriever, _node_to_source_hit, _rerank_nodes
 from src.retrieval.postprocessors import (
@@ -153,7 +159,7 @@ hits_check, cats_check = retrieve(collection, QUESTION, K)
 print("\nretrieve() gives the same sources:", [h.source for h in hits_check] == [h.source for h in hits])
 
 
-# %% [5] decompose_question() + is_multipart()  src/retrieval/multipart.py:77 / :117
+# %% [5] decompose_question() + is_multipart()  src/retrieval/multipart.py:86 / :126
 from src.retrieval.multipart import decompose_question, is_multipart
 
 preface, sub_questions = decompose_question(QUESTION)
@@ -164,7 +170,7 @@ for sq in sub_questions:
 print("\nMULTI-PART path (cells 6-12)" if MULTI else "\nSINGLE-QUESTION path (cell 13)")
 
 
-# %% [6] MULTI - retrieve_contexts(), opened  src/retrieval/multipart.py:375
+# %% [6] MULTI - retrieve_contexts(), opened  src/retrieval/multipart.py:427
 assert MULTI, "single question -> go to cell 13"
 from src.retrieval.multipart import focus_hits, name_bigrams
 
@@ -184,7 +190,7 @@ for i, sq in enumerate(sub_questions):
 #                              fallback_hits=general_hits)
 
 
-# %% [7] MULTI - preface retrieval + merge_hits()  answer_question / multipart.py:121
+# %% [7] MULTI - preface retrieval + merge_hits()  answer_question / multipart.py:130
 assert MULTI
 from src.retrieval.multipart import merge_hits
 
@@ -196,7 +202,7 @@ print(f"\nmerged hits (used by the guards and the source chip): {len(hits)}")
 # if not hits: answer_question returns NO_RELEVANT_CONTEXT_ANSWER (= NOTHING_COVERED_TEXT) without calling the model
 
 
-# %% [8] MULTI - generate_answers(), opened  src/retrieval/multipart.py
+# %% [8] MULTI - generate_answers(), opened  src/retrieval/multipart.py:480
 # one model call per question part: "Can I still register ...? Are there any deadlines ...?" = 2 parts
 assert MULTI
 from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, build_subquestion_prompt
@@ -223,7 +229,7 @@ for sq in sub_questions:
 # print(prompt.as_text())     # the last prompt, if you want to see it
 
 
-# %% [9] MULTI - validate_grounding(), opened  src/retrieval/multipart.py
+# %% [9] MULTI - validate_grounding(), opened  src/retrieval/multipart.py:513
 assert MULTI
 from src.retrieval.multipart import (NOT_COVERED_PART_TEXT, NOT_COVERED_TEXT, MIN_SUPPORT, _LIST_MARKER,
                                      _SENTENCE_BOUNDARY, _repeats, grounded_lines, grounded_text)
@@ -253,7 +259,7 @@ for sq in sub_questions:
     for s_ in sq.dropped:
         print("   dropped:", s_)
 
-# %% [9b] look inside grounded_text() for ONE sub-question  multipart.py:258
+# %% [9b] look inside grounded_text() for ONE sub-question  multipart.py:290
 # the checks it makes per sentence: unsupported_facts() (rule a), support_ratio() (rule b),
 # unsupported_yes_no() (rule d: "Yes"/"No" the context never says)
 assert MULTI
@@ -272,7 +278,7 @@ for sentence in _SENTENCE_BOUNDARY.split(" ".join(sq.raw_answer.split())):
 #  "sources do not cover ..." sentences and stops after max_sentences=3)
 
 
-# %% [10] MULTI - situation_facts(), opened  src/retrieval/multipart.py:419
+# %% [10] MULTI - situation_facts(), opened  src/retrieval/multipart.py:550
 assert MULTI
 import re
 from src.prompts.prompts import build_situation_facts_prompt
@@ -296,7 +302,7 @@ if preface and preface_hits:
 print("situation fact(s):", facts)
 
 
-# %% [11] MULTI - assemble_answer(), opened  src/retrieval/multipart.py:443
+# %% [11] MULTI - assemble_answer(), opened  src/retrieval/multipart.py:574
 assert MULTI
 from src.prompts.prompts import build_general_info_prompt, build_next_steps_prompt, build_titles_prompt
 from src.retrieval.multipart import (
@@ -346,7 +352,7 @@ else:
     answer = "\n\n".join(parts)
 print("\n================ assembled answer (before the guards)\n" + answer)
 
-# %% [11b] look inside best_source_url() for ONE sub-question  multipart.py:230
+# %% [11b] look inside best_source_url() for ONE sub-question  multipart.py:249
 assert MULTI
 from src.retrieval.multipart import _citable_url, answer_support, document_frequencies
 
@@ -359,7 +365,7 @@ for h in sq.hits:
 print("chosen:", sq.source_url or "(none)")
 
 
-# %% [12] MULTI - answer guards, in answer_question's order  src/retrieval/retrieval.py:826-831
+# %% [12] MULTI - answer guards, in answer_question's order  src/retrieval/retrieval.py:911 (multi-part branch)
 assert MULTI
 from src.retrieval.retrieval import (
     _expand_semester_abbreviations, _ensure_related_entry_facts_included, _strip_fabricated_amounts,
@@ -381,7 +387,7 @@ final_hits = hits
 print("\n================ FINAL ANSWER\n" + final_answer)
 
 
-# %% [13] SINGLE - the single-question path  src/retrieval/retrieval.py:837-852
+# %% [13] SINGLE - the single-question path  src/retrieval/retrieval.py:911 (single branch)
 assert not MULTI, "multi-part question -> cells 6-12"
 from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, build_prompt
 from src.retrieval.multipart import NOTHING_COVERED_TEXT, grounded_lines
@@ -419,7 +425,7 @@ final_hits = hits
 print("\n================ FINAL ANSWER\n" + final_answer)
 
 
-# %% [14] back in ask(): the source chip under the answer  src/api/routes/ask.py:66
+# %% [14] back in ask(): the source chip under the answer  src/api/routes/ask.py:64
 from src.api.routes.ask import _score_primary_source_candidate, _select_primary_source
 from src.retrieval.multipart import document_frequencies
 from src.retrieval.retrieval import AnswerResult
