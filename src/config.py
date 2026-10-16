@@ -63,6 +63,13 @@ class Settings(BaseSettings):
     # on the shared server when no single free GPU fits the 7B model (e.g. two free 11 GB
     # RTX 2080 Ti: CUDA_VISIBLE_DEVICES=1,2 CHATBOT_LLM_DEVICE_MAP=auto ./start.sh).
     llm_device_map: str | None = None
+    # Device for the SECOND bge-m3 copy: the one ChromaDB's embedding function loads when the
+    # collection is opened. It only embeds documents at ingestion time - questions are embedded
+    # by LlamaIndex's own copy (configure_llamaindex_embed_model, on `device`) - yet it was
+    # loaded on the GPU on every server start (~2.2 GB in fp32). Found 2026-10-16: with
+    # Phi-3-mini on one 11 GB RTX 2080 Ti the first /api/ask ran out of memory while loading
+    # exactly this copy. "cpu" keeps it off the GPU; ingestion is slower, retrieval unchanged.
+    chroma_embedding_device: str = "cpu"
     max_new_tokens: int = 512
     # 1.05 matches Qwen2.5-Instruct's own published generation_config.json default.
     # Higher values (e.g. 1.15) combined with greedy decoding (do_sample=False below)

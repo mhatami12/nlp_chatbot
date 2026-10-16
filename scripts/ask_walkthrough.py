@@ -451,3 +451,24 @@ real = answer_question(collection, QUESTION, K)
 print("same answer as the walkthrough:", real.answer == final_answer)
 if real.answer != final_answer:
     print("\n--- real answer_question():\n" + real.answer)
+
+
+
+import re
+import src.vectordb.chroma_client  # noqa: F401  (sets the cache paths first)
+from src.vectordb.chroma_client import get_collection
+from src.ingestion.structured_pdf import DOCUMENT_TYPES
+
+col = get_collection()
+
+def order(cid):
+    return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", cid)]
+
+for url, dtype in DOCUMENT_TYPES.items():
+    res = col.get(where={"url": url}, include=["documents", "metadatas"])
+    print(f"\n===== {dtype}: {len(res['ids'])} chunk(s)\n{url}")
+    for cid, doc, m in sorted(zip(res["ids"], res["documents"], res["metadatas"]), key=lambda x: order(x[0])):
+        print(f"\n--- {cid.rsplit('_', 1)[-1]} | {m.get('content_type')} | "
+              f"{m.get('module_group') or m.get('section') or ''} | "
+              f"{m.get('structure_strategy', '-')} | synthesized={m.get('synthesized')}")
+        print(doc)
