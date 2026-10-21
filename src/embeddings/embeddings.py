@@ -44,7 +44,15 @@ def configure_llamaindex_embed_model(device: str) -> None:
     HuggingFaceEmbedding's own default (currently also True) would silently
     desync the two if that default ever changes across a version bump.
     """
-    Settings.embed_model = HuggingFaceEmbedding(model_name="BAAI/bge-m3", device=device, normalize=True)
+    # cache_folder = the Hugging Face hub cache (HF_HOME/hub, set in chroma_client), where Chroma's
+    # copy of bge-m3 is already stored. Without it LlamaIndex downloads the same 4.3 GB model a
+    # second time into .cache/llama_index (2026-10-21: home directory over the 20 GB quota).
+    Settings.embed_model = HuggingFaceEmbedding(
+        model_name="BAAI/bge-m3",
+        device=device,
+        normalize=True,
+        cache_folder=str(settings.cache_dir / "huggingface" / "hub"),
+    )
 
 
 def warm_up_embed_model() -> None:

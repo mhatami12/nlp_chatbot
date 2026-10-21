@@ -56,11 +56,11 @@ class Settings(BaseSettings):
     # general, whole-question context only).
     multipart_k_per_subquestion: int = 3
     multipart_max_subquestions: int = 10
-    # Default switched to Phi-4-mini (3.8B, ~8 GB in bf16) on 2026-10-16 to test whether the
-    # chatbot runs on a single 11 GB card (GTX 1080 Ti class), as the supervisor asked.
-    # Previous default: "Qwen/Qwen2.5-3B-Instruct"; production on the server is
-    # Qwen/Qwen2.5-7B-Instruct via CHATBOT_HF_MODEL_REPO. The env variable still overrides this.
-    hf_model_repo: str = "microsoft/Phi-4-mini-instruct"
+    # Qwen2.5-3B (about 6 GB in bf16, the whole app about 9 GB) fits on one 11 GB RTX 2080 Ti.
+    # Chosen 2026-10-20 after comparing it with Phi-3-mini and Phi-4-mini on one 2080 Ti: it
+    # quoted the sources almost word for word, while both Phi models paraphrased and dropped
+    # details. The env variable CHATBOT_HF_MODEL_REPO (or .env) still overrides this.
+    hf_model_repo: str = "Qwen/Qwen2.5-3B-Instruct"
     device: str = "auto"
     # Optional device_map for the generator only (embeddings and reranker keep `device`).
     # "auto" lets transformers/accelerate split the model across all visible GPUs - needed
