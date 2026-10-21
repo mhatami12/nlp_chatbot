@@ -112,6 +112,7 @@ def test_ects_guard_drops_conversion_but_keeps_line_breaks():
 # --- multi-part questions ----------------------------------------------------------
 from src.retrieval.multipart import (  # noqa: E402
     NOT_COVERED_TEXT,
+    NOTHING_COVERED_TEXT,
     SubQuestion,
     answer_multipart,
     grounded_text,
@@ -233,10 +234,12 @@ def test_answer_multipart_respects_not_answered_reply():
         return SUBQUESTION_NOT_ANSWERED
 
     answer = answer_multipart("I am an admitted MSc student.", subs, fake_chat)
-    assert answer.count(NOT_COVERED_TEXT) == 3
-    assert "1. Is it possible to follow these modules online?\n" in answer     # fallback title
-    assert answer.endswith("Next steps\nFor anything not covered above, please contact the responsible "
-                           "office or your programme coordinator directly.")
+    # nothing covered at all -> the not-covered sentence ONCE + the admission office e-mail,
+    # no layout with the same sentence under every item
+    assert answer == NOTHING_COVERED_TEXT
+    assert answer.count(NOT_COVERED_TEXT) == 1
+    assert answer.endswith("\nAdmission Office: admission@uni-trier.de")
+    assert all(sq.source_url == "" for sq in subs)
 
 
 from src.retrieval.multipart import decompose_question, run_multipart_pipeline  # noqa: E402
@@ -281,8 +284,8 @@ def test_run_multipart_pipeline_runs_all_stages_with_separate_contexts():
 
     # stage 3: each model call saw only its own context; no call without context
     assert seen_contexts == [
-        ("Can I still register for the exams?", "- No. Subsequent registration is not possible."),
-        ("In which semester is Applied Linguistics usually offered?", f"- {ALM_CONTEXT}"),
+        ("Can I still register for the exams?", "[Source 1]\nNo. Subsequent registration is not possible."),
+        ("In which semester is Applied Linguistics usually offered?", f"[Source 1]\n{ALM_CONTEXT}"),
     ]
     # stage 4: the invented semester was dropped
     assert subs[2].dropped == ["Applied Linguistics is usually offered in the second semester."]
@@ -432,6 +435,8 @@ def test_general_information_adds_grounded_facts_about_the_situation():
     _, subs = split_sub_questions(STUDENT_EMAIL)
     for sq in subs:
         sq.hits = []
+    # one item answered (with nothing answered the reply is NOTHING_COVERED_TEXT alone)
+    subs[1].hits = [_hit("No. Subsequent registration is not possible.")]
 
     def fake_chat(prompt):
         if "short title" in prompt.system:
@@ -441,6 +446,10 @@ def test_general_information_adds_grounded_facts_about_the_situation():
         if "give the ONE fact" in prompt.system:
             return ("The university does not issue late-arrival letters for visa purposes.\n"
                     "You can follow all lectures online from home.")          # invented -> dropped
+        if "action-oriented" in prompt.system:
+            return "NONE"
+        if "register" in prompt.user:
+            return "No. Subsequent registration is not possible."
         return "NONE"
 
     answer = answer_multipart("I am an admitted MSc student with a visa delay.", subs, fake_chat, [letters])
@@ -462,3 +471,265 @@ def test_focus_hits_always_keeps_curated_manual_qa_entries():
     other = SourceHit(text="Application periods.", source="faq", distance=2.0)
     q = "For Machine Learning for NLU, the module includes a practical course and a seminar. Is there an alternative?"
     assert focus_hits(q, [ml, qa, other]) == [ml, qa]
+
+
+def test_expand_semester_abbreviations_spells_out_wi_and_su():
+    # Observed 2026-10-12: "Applied Linguistics (P) is usually offered in the Wi semester."
+    # The study plan's legend defines "Wi Winter term" / "So Summer term" (table: "Su").
+    from src.retrieval.retrieval import _expand_semester_abbreviations as expand
+
+    assert expand("Applied Linguistics (P) is usually offered in the Wi semester.") == (
+        "Applied Linguistics (P) is usually offered in the winter semester.")
+    assert expand("It is usually offered in the winter semester (Wi).") == (
+        "It is usually offered in the winter semester.")
+    # observed on the server: "... offered in the Winter semester (Sem.: Wi)."
+    assert expand("Applied Linguistics is usually offered in the Winter semester (Sem.: Wi).") == (
+        "Applied Linguistics is usually offered in the Winter semester.")
+    assert expand("The Master's Thesis is in the Su semester.") == "The Master's Thesis is in the summer semester."
+    assert expand("It is offered in Wi.") == "It is offered in the winter semester."
+    assert expand("Research Case Studies: 3. Semester (Wi).") == "Research Case Studies: 3. Semester (winter semester)."
+    assert expand("Electives can be taken in Wi/Su.") == "Electives can be taken in winter and summer semesters."
+
+
+def test_expand_semester_abbreviations_leaves_urls_and_other_words_alone():
+    from src.retrieval.retrieval import _expand_semester_abbreviations as expand
+
+    text = "Wishes, Suggestions and WI stay.\nSource: https://www.uni-trier.de/Wi/Su/plan.pdf"
+    assert expand(text) == text
+
+
+def test_embedded_url_accepts_markdown_and_written_out_links_uni_trier_first():
+    from src.retrieval.multipart import _citable_url, embedded_url
+
+    assert embedded_url("Contact [Prof. Dr. Achim Rettinger](https://www.uni-trier.de/x/rettinger).") == (
+        "https://www.uni-trier.de/x/rettinger")
+    # entry 28: written-out URL, trailing full stop not part of it
+    assert embedded_url("Further details: https://www.uni-trier.de/index.php?id=18269.") == (
+        "https://www.uni-trier.de/index.php?id=18269")
+    # entry 26: a github template link comes first, the uni-trier.de link is preferred
+    assert embedded_url("Template: https://github.com/cl-trier/thesis/a.pdf. See https://www.uni-trier.de/y") == (
+        "https://www.uni-trier.de/y")
+    assert embedded_url("Template: https://github.com/cl-trier/thesis/a.pdf") == "https://github.com/cl-trier/thesis/a.pdf"
+    assert embedded_url("No link here.") == ""
+    hit = SourceHit(text="A: Further details: https://www.uni-trier.de/index.php?id=18269",
+                    source="manual-qa:28", url="manual-qa:28", distance=1.0)
+    assert _citable_url(hit) == "https://www.uni-trier.de/index.php?id=18269"
+
+
+def test_format_context_groups_chunks_of_one_page_in_page_order():
+    from src.prompts.prompts import format_context
+
+    page = "https://www.uni-trier.de/en/proof-of-english"
+    hits = [
+        SourceHit(text="Intro: tests accepted: IELTS", source=page, url=page, distance=5.0, chunk_id="p_s1_000"),
+        SourceHit(text="- Abitur exemption", source=page, url=page, distance=4.0, chunk_id="p_s1_002"),
+        SourceHit(text="Q: other entry", source="manual-qa:7", url="manual-qa:7", distance=3.0, chunk_id="manual_qa_7_chunk0"),
+        SourceHit(text="- TOEFL ... exemptions:", source=page, url=page, distance=2.0, chunk_id="p_s1_001"),
+    ]
+    assert format_context(hits) == (
+        "[Source 1]\nIntro: tests accepted: IELTS\n- TOEFL ... exemptions:\n- Abitur exemption\n\n"
+        "[Source 2]\nQ: other entry")
+    # hits without chunk ids keep their order
+    plain = [SourceHit(text="b", source=page, distance=1.0), SourceHit(text="a", source=page, distance=0.5)]
+    assert format_context(plain) == "[Source 1]\nb\na"
+
+
+def test_item_with_two_questions_answers_each_part_and_names_the_uncovered_one():
+    # items 3 and 4 of the 7-part test: asked both questions at once, the model replied
+    # NOT_ANSWERED for the whole item although the context answered one of them
+    from src.retrieval.multipart import (NOT_COVERED_PART_TEXT, SubQuestion, generate_answers,
+                                         question_parts, validate_grounding)
+
+    q = ("Can I still register for and take the exams in this semester if I arrive late? "
+         "Are there any registration deadlines I should be aware of?")
+    assert len(question_parts(q)) == 2
+    assert question_parts("In which semester is Applied Linguistics usually offered?") == [
+        "In which semester is Applied Linguistics usually offered?"]
+    ctx = "The deadline to register is a minimum of 14 days before the exam."
+    sq = SubQuestion(label="3", text=q, hits=[SourceHit(text=ctx, source="x", url="x", distance=1.0)])
+
+    def chat(prompt):
+        part = prompt.user.split("Answer only this part of the question: ")[-1]
+        return "NOT_ANSWERED" if "arrive late" in part else ctx
+
+    generate_answers([sq], chat)
+    validate_grounding([sq])
+    assert sq.answer == (ctx + " " + NOT_COVERED_PART_TEXT +
+                         '"Can I still register for and take the exams in this semester if I arrive late?"')
+
+
+def test_yes_no_verdict_not_in_context_is_dropped():
+    # server answer 2026-10-12, item 4: "No, it would not be helpful ..." - entry 33 only says
+    # whom to contact; it never answers yes or no
+    from src.retrieval.multipart import grounded_text
+
+    ctx = ("Q: Should I contact the lecturers of my modules directly, and whom should I contact?\n"
+           "A: Questions specific to the programme's structure should go to the programme's study advisor.")
+    dropped = []
+    out = grounded_text("No, it would not be helpful to contact the lecturers directly. Questions specific to "
+                        "the programme's structure should go to the programme's study advisor.", ctx, dropped=dropped)
+    assert out == "Questions specific to the programme's structure should go to the programme's study advisor."
+    assert dropped == ["No, it would not be helpful to contact the lecturers directly."]
+    # a "No." that the context itself gives is kept
+    assert grounded_text("No. Subsequent registration is not possible.",
+                         "A: No. Subsequent registration is not possible.") == "No. Subsequent registration is not possible."
+
+
+def test_second_part_repeating_the_first_is_not_repeated():
+    from src.retrieval.multipart import SubQuestion, validate_grounding
+
+    ctx = ("If you want to take an exam, you have to register in advance of the deadline, i.e. for written exams "
+           "the deadline to register is a minimum of 14 days before the exam. For all other exams, the deadline "
+           "is 24:00 the day before the exam.")
+    sq = SubQuestion(label="3", text="a? b?", hits=[SourceHit(text=ctx, source="e", url="e", distance=1.0)])
+    sq.part_answers = [
+        ("Can I register late?", "You have to register in advance of the deadline, a minimum of 14 days before the "
+                                 "exam, and 24:00 the day before the exam for all other exams."),
+        ("Are there deadlines?", "For written exams the deadline to register is a minimum of 14 days before the exam. "
+                                 "For all other exams, the deadline is 24:00 the day before the exam."),
+    ]
+    validate_grounding([sq])
+    assert sq.answer.count("14 days") == 1
+
+
+def test_strip_urls_from_text_keeps_labels_and_source_lines():
+    # Observed 2026-10-12: the model copied manual-qa:23's markdown link into its sentence
+    from src.retrieval.retrieval import _strip_urls_from_text as strip
+    answer = ("If you are dealing with this situation, contact the Admissions Office ([Trier University "
+              "Student Secretariat / Admissions Office](https://www.uni-trier.de/en/studies/during-your-studies/"
+              "organizing-your-studies/re-registration)) directly.")
+    assert strip(answer) == ("If you are dealing with this situation, contact the Admissions Office (Trier "
+                             "University Student Secretariat / Admissions Office) directly.")
+    assert strip("1. Exams\nNo.\nSource: https://x.de/faq") == "1. Exams\nNo.\nSource: https://x.de/faq"
+    assert strip("For details, see https://www.uni-trier.de/en/x.") == "For details."
+    assert strip("The page (https://x.de/p) lists all dates.") == "The page lists all dates."
+    assert strip("Use the template https://github.com/a/b for your thesis.") == "Use the template for your thesis."
+    assert strip("Write to [admission@uni-trier.de](mailto:admission@uni-trier.de).") == "Write to admission@uni-trier.de."
+    assert strip("- one\n- https://x.de/only\n- two") == "- one\n- two"
+    # lines without a URL are not touched at all (verbatim quotes stay verbatim)
+    assert strip("Admission Office: admission@uni-trier.de\n(Sem.: Wi )") == "Admission Office: admission@uni-trier.de\n(Sem.: Wi )"
+
+
+def test_grounded_lines_drops_a_list_whose_lead_in_was_dropped():
+    # Observed 2026-10-12: one item of a list was left hanging at the end of the answer
+    from src.retrieval.multipart import grounded_lines
+    context = ("The program requires a Bachelor's degree in one of the following subjects: "
+               "Computational linguistics (minimum grade 2.5). Computer science (minimum grade 2.3). "
+               "Applicants submit a letter about their motivation for pursuing the Natural Language "
+               "Processing program.")
+    reply = ("The program requires a Bachelor's degree in one of the following subjects:\n"
+             "- Computational linguistics (minimum grade 2.5)\n"
+             "- Computer science (minimum grade 2.3)\n\n"
+             "Your Chinese Literature background makes you a strong candidate if you highlight:\n"
+             "- Your motivation for pursuing the Natural Language Processing program\n"
+             "- Your knowledge of Python")
+    dropped = []
+    answer = grounded_lines(reply, context, dropped=dropped)
+    assert answer == ("The program requires a Bachelor's degree in one of the following subjects:\n"
+                      "- Computational linguistics (minimum grade 2.5)\n"
+                      "- Computer science (minimum grade 2.3)")
+    assert "Your motivation for pursuing the Natural Language Processing program" in dropped
+    # a list without any lead-in line keeps its grounded items
+    assert grounded_lines("- Computer science (minimum grade 2.3)", context) == "- Computer science (minimum grade 2.3)"
+
+
+def test_not_answered_with_clearly_relevant_context_quotes_the_relevant_sentences():
+    # Observed 2026-10-12: the three proof-of-English chunks (rerank 3.63 / 3.06 / 2.71) came
+    # back NOT_ANSWERED for "Would a Bachelor's degree completed in English count as sufficient
+    # proof of English proficiency?" - the page states the rule but no literal yes/no
+    from src.retrieval.multipart import SubQuestion, generate_answers, validate_grounding
+    proof = SourceHit(text="Proof of English language proficiency: All applicants to ETMs have to provide a proof "
+                           "of their English language proficiency. A MOI (mode of instruction) letter / paper is "
+                           "not sufficient.", source="proof", distance=3.63)
+    unrelated = SourceHit(text="Q: Do you offer any German classes prior to starting the studies? A: No.",
+                          source="faq", distance=-7.48)
+    calls = []
+
+    def fake_chat(prompt):
+        calls.append(prompt.system)
+        if "Copy, word for word" in prompt.system:
+            assert "German classes" not in prompt.system          # only the high-scoring chunks
+            return "A MOI (mode of instruction) letter / paper is not sufficient."
+        return SUBQUESTION_NOT_ANSWERED
+
+    q = "Would a Bachelor's degree completed in English count as sufficient proof of English proficiency?"
+    sq = SubQuestion(label="2", text=q)
+    sq.hits = [proof, unrelated]
+    generate_answers([sq], fake_chat)
+    validate_grounding([sq])
+    assert sq.answer == "A MOI (mode of instruction) letter / paper is not sufficient."
+    assert len(calls) == 2
+
+    # low scores only: no second call, the item stays "not covered"
+    calls.clear()
+    low = SubQuestion(label="1", text="Is there a minimum GPA requirement for non-EU degree holders?")
+    low.hits = [unrelated]
+    generate_answers([low], fake_chat)
+    validate_grounding([low])
+    assert low.answer == NOT_COVERED_TEXT
+    assert len(calls) == 1
+
+
+def test_parse_titles_drops_a_leftover_colon():
+    # 2026-10-12 (3B): "1. : Course registration deadlines" was shown as "1. : Course ..."
+    from src.retrieval.multipart import _parse_titles
+    reply = "1.: Course registration deadlines\n2. : Registration deadline information\n3) - **Fees**"
+    assert _parse_titles(reply, ["1", "2", "3"]) == {
+        "1": "Course registration deadlines", "2": "Registration deadline information", "3": "Fees"}
+
+
+def test_validate_grounding_keeps_a_quoted_list_on_separate_lines():
+    # 2026-10-13: the exemptions came out as one line "... is met: - Native speaker ... - Two years ..."
+    from src.retrieval.multipart import SubQuestion, validate_grounding
+    context = ("Applicants are exempt from providing above proof of English language proficiency if at least "
+               "one of the following conditions is met:\n"
+               "- Native speaker coming from Great Britain, North Ireland, Ireland, USA, Canada, Australia, "
+               "New Zealand or Malta\n"
+               "- Two years of full time study in an English taught program, undertaken within the past two "
+               "years, in one of these countries: Great Britain, North Ireland, Ireland, USA, Canada, Australia, "
+               "New Zealand or Malta.")
+    sq = SubQuestion(label="2", text="Would a Bachelor's degree completed in English count as proof?")
+    sq.hits = [SourceHit(text=context, source="proof", distance=3.0)]
+    sq.part_answers = [(sq.text, context)]
+    validate_grounding([sq])
+    assert sq.answer == context
+
+
+def test_not_mentioned_sentence_for_a_specific_group_passes_grounding():
+    # the per-item prompt now answers "minimum GPA for non-EU degree holders?" with the general
+    # rule plus "The available sources do not mention ..." - that sentence must survive grounding
+    from src.prompts.prompts import build_subquestion_prompt
+    from src.retrieval.multipart import grounded_text
+    context = ("Bachelor's degree in one of the following subjects:\n- computational linguistics (minimum grade 2.5)\n"
+               "- computer science (minimum grade 2.3)")
+    prompt = build_subquestion_prompt("Is there a minimum GPA requirement for non-EU degree holders?",
+                                      [SourceHit(text=context, source="nlp", distance=-8.4)])
+    assert "for all applicants or all students DOES answer" in prompt.system
+    reply = ("Applicants need a Bachelor's degree in computational linguistics (minimum grade 2.5) or computer "
+             "science (minimum grade 2.3). The available sources do not mention a separate requirement for "
+             "non-EU degree holders.")
+    assert grounded_text(reply, context) == reply
+
+
+def test_format_context_skips_lines_a_chunk_repeats_from_the_chunk_before():
+    # 2026-10-13: the prompt for the English-proof question had the heading and two lead
+    # sentences twice, because consecutive chunks of the page start with them again
+    from src.prompts.prompts import format_context
+    url = "https://x.de/proof"
+    c0 = ("Proof of English language proficiency:\nAll applicants to ETMs have to provide a proof.\n"
+          "Applicants must prove C1. The test must have been taken within the last three years:\n- IELTS")
+    c1 = ("Proof of English language proficiency:\nApplicants must prove C1. The test must have been taken "
+          "within the last three years:\n- TOEFL\nApplicants are exempt if one of the following conditions is met:")
+    c2 = ("Proof of English language proficiency:\nApplicants are exempt if one of the following conditions is met:\n"
+          "- Native speaker")
+    hits = [SourceHit(text=t_, source=url, url=url, chunk_id=cid, distance=1.0)    # rerank order
+            for cid, t_ in [("p_s1_001", c1), ("p_s1_002", c2), ("p_s1_000", c0)]]
+    assert format_context(hits) == (
+        "[Source 1]\nProof of English language proficiency:\nAll applicants to ETMs have to provide a proof.\n"
+        "Applicants must prove C1. The test must have been taken within the last three years:\n- IELTS\n"
+        "- TOEFL\nApplicants are exempt if one of the following conditions is met:\n- Native speaker")
+    # a later line that happens to repeat (a study-plan field) is kept
+    m1 = "Module A\nSem.: Wi\nCP: 5"
+    m2 = "Module B\nSem.: Wi\nCP: 5"
+    plan = [SourceHit(text=m, source="plan", url="plan", chunk_id=f"s_00{i}", distance=1.0) for i, m in enumerate([m1, m2])]
+    assert format_context(plan) == "[Source 1]\n" + m1 + "\n" + m2

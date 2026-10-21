@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     # general, whole-question context only).
     multipart_k_per_subquestion: int = 3
     multipart_max_subquestions: int = 10
+    # Qwen2.5-3B (about 6 GB in bf16, the whole app about 9 GB) fits on one 11 GB RTX 2080 Ti.
+    # Chosen 2026-10-20 after comparing it with Phi-3-mini and Phi-4-mini on one 2080 Ti: it
+    # quoted the sources almost word for word, while both Phi models paraphrased and dropped
+    # details. The env variable CHATBOT_HF_MODEL_REPO (or .env) still overrides this.
     hf_model_repo: str = "Qwen/Qwen2.5-3B-Instruct"
     device: str = "auto"
     # Optional device_map for the generator only (embeddings and reranker keep `device`).
@@ -63,6 +67,13 @@ class Settings(BaseSettings):
     # on the shared server when no single free GPU fits the 7B model (e.g. two free 11 GB
     # RTX 2080 Ti: CUDA_VISIBLE_DEVICES=1,2 CHATBOT_LLM_DEVICE_MAP=auto ./start.sh).
     llm_device_map: str | None = None
+    # Device for the SECOND bge-m3 copy: the one ChromaDB's embedding function loads when the
+    # collection is opened. It only embeds documents at ingestion time - questions are embedded
+    # by LlamaIndex's own copy (configure_llamaindex_embed_model, on `device`) - yet it was
+    # loaded on the GPU on every server start (~2.2 GB in fp32). Found 2026-10-16: with
+    # Phi-3-mini on one 11 GB RTX 2080 Ti the first /api/ask ran out of memory while loading
+    # exactly this copy. "cpu" keeps it off the GPU; ingestion is slower, retrieval unchanged.
+    chroma_embedding_device: str = "cpu"
     max_new_tokens: int = 512
     # 1.05 matches Qwen2.5-Instruct's own published generation_config.json default.
     # Higher values (e.g. 1.15) combined with greedy decoding (do_sample=False below)

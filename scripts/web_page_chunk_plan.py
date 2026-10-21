@@ -24,7 +24,7 @@ class PagePlan:
     skipped: str = ""          # why the page keeps its old chunks ("" = will be replaced)
 
 
-def plan(collection) -> list[PagePlan]:
+def plan(collection, url_contains: str | None = None) -> list[PagePlan]:
     """One PagePlan per uni-trier.de web page in the collection. Only plain chunks
     (synthesized == False) are replaced; synthesized fact chunks always stay."""
     by_url: dict[str, list[tuple[str, dict]]] = {}
@@ -32,7 +32,7 @@ def plan(collection) -> list[PagePlan]:
         b = collection.get(include=["metadatas"], limit=500, offset=off)
         for cid, m in zip(b["ids"], b["metadatas"]):
             url = m.get("url", "")
-            if applies_to(url) and not m.get("synthesized"):
+            if applies_to(url) and not m.get("synthesized") and (not url_contains or url_contains in url):
                 by_url.setdefault(url, []).append((cid, m))
     plans = []
     for url in sorted(by_url):

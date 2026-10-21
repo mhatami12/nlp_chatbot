@@ -13,6 +13,7 @@ Run scripts/build_structured_html_test_collection.py and compare first.
 Usage:
     python scripts/replace_web_page_chunks.py
     python scripts/replace_web_page_chunks.py --apply
+    python scripts/replace_web_page_chunks.py --url-contains proof-of-english --show
 """
 import argparse
 import os
@@ -44,13 +45,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--show", action="store_true")
+    ap.add_argument("--url-contains", help="only pages whose url contains this text")
     args = ap.parse_args()
 
     prod = chromadb.HttpClient(host=HOST, port=PORT).get_collection(PROD)
     ef = SentenceTransformerEmbeddingFunction(model_name="BAAI/bge-m3", normalize_embeddings=True)
     embedding_check(prod, ef)
 
-    plans = plan(prod)
+    plans = plan(prod, args.url_contains)
     print(summary(plans))
     todo = [p for p in plans if not p.skipped]
     if args.show:

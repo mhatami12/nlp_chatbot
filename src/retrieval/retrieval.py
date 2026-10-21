@@ -43,8 +43,9 @@ from src.config import settings
 from src.llm.model_provider import _resolve_device
 from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, ChatPrompt, build_prompt
 from src.retrieval.multipart import (
-    NOT_COVERED_TEXT,
+    NOTHING_COVERED_TEXT,
     answer_multipart,
+    quote_relevant_context,
     decompose_question,
     grounded_lines,
     is_multipart,
@@ -69,10 +70,8 @@ class EmptyCollectionError(Exception):
     """Raised when a query is attempted before any documents have been ingested."""
 
 
-NO_RELEVANT_CONTEXT_ANSWER = (
-    "I don't have information about that in the University of Trier knowledge base, "
-    "so I can't answer this question."
-)
+# Same single message as an answer with nothing grounded (see multipart.NOTHING_COVERED_TEXT).
+NO_RELEVANT_CONTEXT_ANSWER = NOTHING_COVERED_TEXT
 
 
 @dataclass
@@ -81,6 +80,7 @@ class AnswerResult:
     prompt: str
     sources: list[SourceHit]
     categories_used: list[str] = None
+    multipart: bool = False       # answered item by item - every item carries its own "Source:" link
 
     def __post_init__(self):
         if self.categories_used is None:
@@ -539,6 +539,97 @@ def _ensure_related_entry_facts_included(answer: str, hits: list[SourceHit]) -> 
     )
 
 
+# The study plan abbreviates the semester as "Wi" / "Su" ("Sem.: Wi", "1. Semester (Wi)"),
+# and the model copies that verbatim: "Applied Linguistics (P) is usually offered in the Wi
+# semester." The study plan's own legend defines them ("Wi Winter term", "So Summer term";
+# the table itself writes "Su"), so the answer spells them out. Done in code, after the
+# grounding check and the guards, so it changes nothing about which sentences are kept.
+_SEMESTER_NAMES = {"Wi": "winter", "Su": "summer"}
+_URL_PATTERN = re.compile(r"https?://\S+")
+_SEMESTER_PAIR = re.compile(r"\b(Wi|Su)\s*(?:/|\+|and|&)\s*(Wi|Su)\b(?:\s+(?:semesters?|terms?))?")
+# "winter semester (Wi)" / "Winter semester (Sem.: Wi)": the abbreviation in brackets adds nothing
+_SEMESTER_REDUNDANT = re.compile(r"\b(winter|summer)\s+semester\s*\((?:Sem\.?\s*:?\s*)?(Wi|Su)\)", re.IGNORECASE)
+_SEMESTER_IN_PARENS = re.compile(r"\((Wi|Su)\)")
+_SEMESTER_AFTER_IN = re.compile(r"\bin\s+(Wi|Su)\b(?!\s+(?:semester|term))")
+_SEMESTER_SINGLE = re.compile(r"\b(Wi|Su)\b(\s+(?:semesters?|terms?)\b)?")
+
+
+def _expand_semester_text(text: str) -> str:
+    text = _SEMESTER_PAIR.sub(
+        lambda m: f"{_SEMESTER_NAMES[m.group(1)]} and {_SEMESTER_NAMES[m.group(2)]} semesters", text)
+    # "the winter semester (Wi)" -> "the winter semester" (the abbreviation adds nothing)
+    text = _SEMESTER_REDUNDANT.sub(
+        lambda m: m.group(0) if _SEMESTER_NAMES[m.group(2)] != m.group(1).lower()
+        else m.group(0)[: m.group(0).rfind("(")].rstrip(), text)
+    text = _SEMESTER_IN_PARENS.sub(lambda m: f"({_SEMESTER_NAMES[m.group(1)]} semester)", text)
+    text = _SEMESTER_AFTER_IN.sub(lambda m: f"in the {_SEMESTER_NAMES[m.group(1)]} semester", text)
+    return _SEMESTER_SINGLE.sub(
+        lambda m: _SEMESTER_NAMES[m.group(1)] + (m.group(2) or " semester"), text)
+
+
+def _expand_semester_abbreviations(answer: str) -> str:
+    """"Wi" -> winter semester, "Su" -> summer semester; URLs are left untouched."""
+    out, last = [], 0
+    for url in _URL_PATTERN.finditer(answer):
+        out.append(_expand_semester_text(answer[last:url.start()]))
+        out.append(url.group(0))
+        last = url.end()
+    out.append(_expand_semester_text(answer[last:]))
+    return "".join(out)
+
+
+
+# No URL inside the answer text (2026-10-12: the model copied the markdown link of
+# manual-qa:23 into its sentence - "contact the Admissions Office ([Trier University ...]
+# (https://www.uni-trier.de/...)) directly"). Links are shown only as source chips: the
+# chip under a single answer and the "Source: <url>" lines under multi-part items, which
+# are kept. A markdown link keeps its label verbatim, a bare URL is dropped together with
+# a dangling "see" / "at" / ":" in front of it. Done in code, after grounding and the guards.
+_MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\(\s*(?:https?://|mailto:|www\.)[^)\s]*\s*\)")
+_BARE_URL = re.compile(
+    r"(?P<pre>(?:\s+(?:see|visit|at|under|on|via|here))?\s*:?\s*)"
+    r"(?P<open>[(<]?)(?P<url>(?:https?://|www\.)[^\s)\]>]+)(?P<close>[)>]?)",
+    re.IGNORECASE,
+)
+
+
+def _drop_bare_url(match: re.Match) -> str:
+    url = match.group("url")
+    punctuation = url[len(url.rstrip(".,;:!?")):]
+    rest = match.string[match.end():]
+    if punctuation or not rest.strip():
+        # the URL ends the sentence: drop it with its "see" / "at" / ":" lead-in
+        return punctuation
+    # inside a sentence: keep one space so the words around it stay apart
+    return " " if match.group("pre") else ""
+
+
+_SOURCE_LINE = re.compile(r"^\s*Source:\s")
+
+
+def _strip_urls_from_text(answer: str) -> str:
+    """Removes URLs from the answer text; "Source: <url>" lines stay (they become chips)."""
+    lines = []
+    for line in answer.split("\n"):
+        if _SOURCE_LINE.match(line):
+            lines.append(line)
+            continue
+        cleaned = _MARKDOWN_LINK.sub(lambda m: m.group(1), line)
+        cleaned = _BARE_URL.sub(_drop_bare_url, cleaned)
+        if cleaned == line:
+            lines.append(line)                            # no URL: the line stays exactly as it was
+            continue
+        # only lines that had a URL: brackets left empty, double spaces, ", ." after the cut
+        cleaned = re.sub(r"\(\s*\)", "", cleaned)
+        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+        cleaned = re.sub(r"\s+([.,;:!?)])", r"\1", cleaned)
+        cleaned = re.sub(r"[,;:]+(?=[.!?])", "", cleaned).rstrip()
+        logger.info("URL guard: %r -> %r", line[:160], cleaned[:160])
+        if line.strip() and not cleaned.strip(" -*•:"):
+            continue                                      # the line was only a URL
+        lines.append(cleaned)
+    return "\n".join(lines)
+
 class ChromaKeywordRetriever(BaseRetriever):
     """Full-corpus $contains keyword search - the keyword half of hybrid search.
 
@@ -615,8 +706,8 @@ class ChromaKeywordRetriever(BaseRetriever):
             node = TextNode(id_=doc_id, text=text, metadata=metadata or {})
             logger.info(f"Retrieving node: {node}")
             scored_nodes.append(NodeWithScore(node=node, score=float(match_strength)))
-        logger.info(f"score_node: {scored_nodes}")
         scored_nodes.sort(key=lambda n: n.score, reverse=True)
+        logger.info("score_node (keyword leg, %d node(s)):%s", len(scored_nodes), _format_scored_nodes(scored_nodes))
         return scored_nodes[: self._similarity_top_k]
 
 
@@ -641,7 +732,28 @@ class VectorDistanceTaggingRetriever(BaseRetriever):
             # back to the real distance (see DistanceThresholdPostprocessor).
             if node.score is not None and node.score > 0:
                 node.node.metadata[VECTOR_DISTANCE_METADATA_KEY] = -math.log(node.score)
+        logger.info("score_node (vector leg, %d node(s)):%s", len(nodes), _format_scored_nodes(nodes))
         return nodes
+
+
+def _format_scored_nodes(nodes: list[NodeWithScore]) -> str:
+    """Two lines per node for the score_node logs: score, cosine distance (only nodes
+    from the vector leg have one) and url, then the start of the chunk text."""
+    lines = []
+    for n in nodes:
+        metadata = n.node.metadata or {}
+        distance = metadata.get(VECTOR_DISTANCE_METADATA_KEY)
+        score = "-" if n.score is None else f"{n.score:.3f}"
+        text = " ".join(n.node.get_content().split())
+        if len(text) > _LOG_TEXT_CHARS:
+            text = text[:_LOG_TEXT_CHARS] + "..."
+        lines.append(f"\n    score={score} distance={'-' if distance is None else f'{distance:.3f}'} "
+                     f"{metadata.get('url') or metadata.get('source', '')}"
+                     f"\n        {text}")
+    return "".join(lines)
+
+
+_LOG_TEXT_CHARS = 200   # chunk text shown per node in the score_node logs
 
 
 def _build_fusion_retriever(collection: "chromadb.Collection") -> QueryFusionRetriever:
@@ -725,6 +837,7 @@ def _node_to_source_hit(node_with_score: NodeWithScore) -> SourceHit:
         distance=float(score) if score is not None else float("nan"),
         category=metadata.get("category", "general"),
         url=metadata.get("url", ""),
+        chunk_id=node_with_score.node.node_id or "",
     )
 
 
@@ -765,7 +878,34 @@ def _chat(prompt: ChatPrompt) -> str:
         ChatMessage(role=MessageRole.USER, content=prompt.user),
     ]
     response = Settings.llm.chat(messages)
+    _log_stop_reason(response)
     return (response.message.content or "").strip()
+
+
+def _log_stop_reason(response) -> None:
+    """Logs why generation stopped: the model produced one of its end tokens
+    (stopping_ids, e.g. Qwen2.5's <|im_end|> 151645 / <|endoftext|> 151643), or it hit
+    max_new_tokens and the answer may be cut off. The end token is removed from the
+    answer text (skip_special_tokens), so it is read from the raw generated ids
+    (HuggingFaceLLM puts them in response.raw["model_output"]). Logging only."""
+    try:
+        raw = response.raw if isinstance(response.raw, dict) else {}
+        output = raw.get("model_output")
+        if output is None:
+            return
+        last_id = int(output[0][-1])
+        llm = Settings.llm
+        tokenizer = getattr(llm, "_tokenizer", None)
+        n_tokens = len(tokenizer(response.message.content or "")["input_ids"]) if tokenizer else "?"
+        if last_id in (getattr(llm, "stopping_ids", None) or []):
+            token = tokenizer.convert_ids_to_tokens(last_id) if tokenizer else "?"
+            logger.info("LLM stopped at end token %d %s (~%s answer tokens)", last_id, token, n_tokens)
+        else:
+            logger.warning("LLM stopped WITHOUT an end token (last id %d, ~%s answer tokens): "
+                           "max_new_tokens=%d reached, the answer may be cut off",
+                           last_id, n_tokens, settings.max_new_tokens)
+    except Exception:  # noqa: BLE001 - a log line must never break answering
+        logger.debug("could not determine the stop reason", exc_info=True)
 
 
 def answer_question(collection: "chromadb.Collection", question: str, k: int | None = None) -> AnswerResult:
@@ -829,13 +969,18 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
         # The mandatory-module guard rebuilds the WHOLE answer, so it only runs for single
         # questions; the grace-period guard checks the whole-question rank-#1 hit.
         answer = _ensure_related_entry_facts_included(answer, general_hits)
+        answer = _expand_semester_abbreviations(answer)
+        answer = _strip_urls_from_text(answer)
         prompt_text = "\n\n".join(p.as_text() for p in prompts_sent)
     else:
         # Same flow with a single question: Q -> retrieval -> context -> answer ->
         # grounding validation (every sentence checked against the context; lists keep
-        # their lines). Nothing grounded left -> NOT_COVERED_TEXT instead of a guess.
+        # their lines). Nothing grounded left -> NOTHING_COVERED_TEXT instead of a guess.
         chat_prompt = build_prompt(question, hits)
         raw_answer = _chat(chat_prompt)
+        if SUBQUESTION_NOT_ANSWERED in raw_answer:
+            # clearly relevant context but no literal answer: quote it (see multipart.py)
+            raw_answer = quote_relevant_context(question, hits, _chat) or raw_answer
         dropped: list[str] = []
         answer = (
             ""
@@ -843,13 +988,15 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
             else grounded_lines(raw_answer, "\n".join(hit.text for hit in hits), dropped=dropped)
         )
         logger.info("Grounding validation: %d sentence(s) dropped%s", len(dropped),
-                    "" if answer else " - nothing grounded left, answering NOT_COVERED_TEXT")
-        answer = answer or NOT_COVERED_TEXT
+                    "" if answer else " - nothing grounded left, answering NOTHING_COVERED_TEXT")
+        answer = answer or NOTHING_COVERED_TEXT
         answer = _strip_fabricated_amounts(hits, answer)
         answer = _strip_fabricated_ects_conversion(answer)
         answer = _strip_false_acknowledgment_of_user_details(answer, question)
         answer = _ensure_mandatory_module_list_complete(question, hits, answer)
         answer = _ensure_related_entry_facts_included(answer, hits)
+        answer = _expand_semester_abbreviations(answer)
+        answer = _strip_urls_from_text(answer)
         prompt_text = chat_prompt.as_text()
 
     return AnswerResult(
@@ -857,4 +1004,5 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
         prompt=prompt_text,
         sources=hits,
         categories_used=categories_used,
+        multipart=bool(sub_questions),
     )

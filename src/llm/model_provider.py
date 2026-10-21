@@ -64,18 +64,25 @@ def _resolve_stopping_ids(model_repo: str) -> list[int]:
     <|endoftext|>) as a list rather than a single int - and that list only shows up
     in generation_config.json, not on the tokenizer itself.
     """
+    source = "generation_config.json"
     try:
         eos_token_id = transformers.GenerationConfig.from_pretrained(model_repo).eos_token_id
     except OSError:
         eos_token_id = None
     if eos_token_id is None:
+        source = "tokenizer"
         tokenizer = transformers.AutoTokenizer.from_pretrained(model_repo)
         eos_token_id = tokenizer.eos_token_id
     if eos_token_id is None:
+        logger.warning("No eos_token_id found for %s; generation stops only at max_new_tokens", model_repo)
         return []
-    if isinstance(eos_token_id, list):
-        return eos_token_id
-    return [eos_token_id]
+    stopping_ids = eos_token_id if isinstance(eos_token_id, list) else [eos_token_id]
+    try:  # only for the log line: show which tokens these ids are
+        tokens = transformers.AutoTokenizer.from_pretrained(model_repo).convert_ids_to_tokens(stopping_ids)
+    except Exception:  # noqa: BLE001 - the log must never break model loading
+        tokens = "?"
+    logger.info("Stopping ids for %s (from %s): %s = %s", model_repo, source, stopping_ids, tokens)
+    return stopping_ids
 
 
 def configure_llamaindex_llm(device: str) -> None:

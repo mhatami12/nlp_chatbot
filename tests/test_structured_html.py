@@ -70,3 +70,20 @@ def test_other_layouts_and_sites_fail_closed():
     assert not applies_to("https://github.com/cl-trier")
     with pytest.raises(StructureError):
         build_structured_html_chunks(PAGE, "https://github.com/cl-trier")
+
+
+def test_list_cut_by_size_limit_repeats_its_introduction():
+    # proof-of-English page: the list of accepted tests is longer than one chunk; the
+    # continuation ("- TOEFL ...") must start with the sentence that introduces the list
+    from src.ingestion.structured_html import MAX_CHUNK_CHARS, _pack
+
+    intro = "Applicants must prove C1. The following tests are accepted as proof of English proficiency:"
+    units = ["All applicants have to provide a proof.", intro,
+             "- IELTS " + "x" * 300, "- UNIcert III " + "y" * 300, "- TOEFL " + "z" * 300,
+             "Applicants are exempt if one of the following conditions is met:", "- Native speaker"]
+    chunks = _pack("Proof of English language proficiency:", units)
+    assert len(chunks) >= 2 and all(len(c) <= MAX_CHUNK_CHARS for c in chunks)
+    second = chunks[1].split("\n")
+    assert second[1] == intro and second[2].startswith("- ")
+    # a non-list piece starting a new chunk gets no repeated introduction
+    assert _pack("P:", ["a" * 600, "b" * 600]) == ["P:\n" + "a" * 600, "P:\n" + "b" * 600]

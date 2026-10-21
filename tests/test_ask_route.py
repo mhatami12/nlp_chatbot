@@ -150,3 +150,46 @@ def test_ask_links_the_source_the_answer_came_from_not_just_the_top_ranked_chunk
         response = client.post("/api/ask", json={"query": "In which semester is Applied Linguistics usually offered?"})
 
     assert response.json()["primary_source"]["url"] == "https://example.com/study-plan.pdf"
+
+
+
+def test_multipart_answer_has_no_chip_for_the_whole_answer():
+    # every item of a multi-part answer carries its own "Source:" line; the extra chip under
+    # the whole answer pointed at whichever item scored best (the German course PDF)
+    result = AnswerResult(
+        answer="1. Credits\n5 ECTS\nSource: https://example.com/a.pdf",
+        prompt="prompt",
+        sources=[SourceHit(text="5 ECTS", source="https://example.com/a.pdf", url="https://example.com/a.pdf",
+                           distance=1.0)],
+        multipart=True,
+    )
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.ensure_ingested"), \
+         patch("src.api.routes.ask.answer_question", return_value=result), \
+         patch("src.api.routes.ask._persist_exchange"):
+        response = client.post("/api/ask", json={"query": "1. How many credits? 2. When?"})
+    assert response.status_code == 200
+    assert response.json()["source"] is None and response.json()["primary_source"] is None
+
+
+def test_not_covered_answer_has_no_chip():
+    # nothing covered: the reply is only the not-covered sentence + the admission office
+    # e-mail; a source chip under it would point at a page that did not answer the question
+    from src.retrieval.multipart import NOTHING_COVERED_TEXT
+
+    result = AnswerResult(
+        answer=NOTHING_COVERED_TEXT,
+        prompt="prompt",
+        sources=[SourceHit(text="unrelated", source="https://example.com/a", url="https://example.com/a",
+                           distance=1.0)],
+    )
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.ensure_ingested"), \
+         patch("src.api.routes.ask.answer_question", return_value=result), \
+         patch("src.api.routes.ask._persist_exchange"):
+        response = client.post("/api/ask", json={"query": "Can I bring my dog to the exam?"})
+    assert response.status_code == 200
+    assert response.json()["answer"].endswith("Admission Office: admission@uni-trier.de")
+    assert response.json()["source"] is None and response.json()["primary_source"] is None

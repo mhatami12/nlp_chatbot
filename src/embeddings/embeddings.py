@@ -5,7 +5,8 @@ src/vectordb/chroma_client.py::get_collection). configure_llamaindex_embed_model
 / warm_up_embed_model() provide LlamaIndex's BaseEmbedding interface
 (Settings.embed_model), used at query time by src/retrieval/retrieval.py's
 retrieval pipeline. Same underlying model, different interfaces, different
-consumers - neither can substitute for the other.
+consumers - neither can substitute for the other. The Chroma copy runs on the CPU by
+default (settings.chroma_embedding_device), so only one copy takes GPU memory.
 """
 from functools import lru_cache
 
@@ -19,9 +20,17 @@ from src.llm.model_provider import _resolve_device
 
 @lru_cache
 def get_embedding_function() -> SentenceTransformerEmbeddingFunction:
+    """Chroma's copy of bge-m3, used only to embed documents at ingestion time. It runs on
+    settings.chroma_embedding_device (CPU by default), so it does not take GPU memory next to
+    the generator; questions are embedded by the LlamaIndex copy below. ChromaDB checks only
+    the embedding function's NAME against the collection's stored config, not the device, so
+    this does not conflict with the shared collection."""
+    device = settings.chroma_embedding_device
+    if device == "auto":
+        device = _resolve_device(device)
     return SentenceTransformerEmbeddingFunction(
         model_name="BAAI/bge-m3",
-        device=_resolve_device(settings.device),
+        device=device,
         normalize_embeddings=True,
     )
 
@@ -35,7 +44,15 @@ def configure_llamaindex_embed_model(device: str) -> None:
     HuggingFaceEmbedding's own default (currently also True) would silently
     desync the two if that default ever changes across a version bump.
     """
-    Settings.embed_model = HuggingFaceEmbedding(model_name="BAAI/bge-m3", device=device, normalize=True)
+    # cache_folder = the Hugging Face hub cache (HF_HOME/hub, set in chroma_client), where Chroma's
+    # copy of bge-m3 is already stored. Without it LlamaIndex downloads the same 4.3 GB model a
+    # second time into .cache/llama_index (2026-10-21: home directory over the 20 GB quota).
+    Settings.embed_model = HuggingFaceEmbedding(
+        model_name="BAAI/bge-m3",
+        device=device,
+        normalize=True,
+        cache_folder=str(settings.cache_dir / "huggingface" / "hub"),
+    )
 
 
 def warm_up_embed_model() -> None:

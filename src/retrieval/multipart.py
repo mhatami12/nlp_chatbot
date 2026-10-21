@@ -31,6 +31,7 @@ from src.prompts.prompts import (
     ChatPrompt,
     build_general_info_prompt,
     build_next_steps_prompt,
+    build_relevant_quote_prompt,
     build_situation_facts_prompt,
     build_subquestion_prompt,
     build_titles_prompt,
@@ -45,6 +46,13 @@ NOT_COVERED_TEXT = (
     "The available sources don't cover this. "
     "Please contact the responsible office or your programme coordinator directly."
 )
+
+# The whole question got no grounded answer (every item not covered, or a single question
+# with nothing grounded, or no chunk passed the threshold): the reply is this text ONCE,
+# instead of the full layout repeating NOT_COVERED_TEXT under every item. The e-mail
+# address was given by the project owner (2026-10-12); keep it verbatim.
+ADMISSION_OFFICE_EMAIL = "admission@uni-trier.de"
+NOTHING_COVERED_TEXT = f"{NOT_COVERED_TEXT}\nAdmission Office: {ADMISSION_OFFICE_EMAIL}"
 
 # "1. Is ..." / "2) For ..." - a number at the start or after whitespace, then an uppercase word.
 _NUMBER_MARKER = re.compile(r"(?:^|(?<=\s))(\d{1,2})[.)]\s+(?=[A-Z])")
@@ -64,6 +72,7 @@ class SubQuestion:
     answer: str = ""                # stage 4: validated answer (or NOT_COVERED_TEXT)
     dropped: list[str] = field(default_factory=list)      # stage 4: removed sentences
     source_url: str = ""            # stage 5: link shown under this item's answer
+    part_answers: list[tuple[str, str]] = field(default_factory=list)   # stage 3: (question part, raw reply)
 
     @property
     def context(self) -> str:
@@ -214,17 +223,27 @@ def document_frequencies(texts: list[str]) -> dict[str, int]:
     return freq
 
 
-_MARKDOWN_LINK = re.compile(r"\[[^\]]+\]\((https?://[^\s)]+)\)")
+# a URL in the text, as a markdown link "[text](https://...)" or written out ("Further
+# details: https://www.uni-trier.de/index.php?id=18269")
+_URL_IN_TEXT = re.compile(r"https?://[^\s)\]>\"']+")
+
+
+def embedded_url(text: str) -> str:
+    """The link a manual-QA entry cites in its own text: the first uni-trier.de URL, else
+    the first URL of any site; "" if the text has none. Trailing punctuation is not part
+    of the URL ("...id=18269." -> "...id=18269")."""
+    urls = [u.rstrip(".,;:") for u in _URL_IN_TEXT.findall(text or "")]
+    uni = [u for u in urls if "uni-trier.de" in u]
+    return (uni or urls or [""])[0]
 
 
 def _citable_url(hit: SourceHit) -> str:
     """A real URL for a hit: its own url, or for a manual-QA entry (url "manual-qa:<id>")
-    a link embedded in its text; "" if there is none."""
+    a link written in its text; "" if there is none."""
     url = hit.url or hit.source or ""
     if url.startswith("http"):
         return url
-    m = _MARKDOWN_LINK.search(hit.text or "")
-    return m.group(1) if m else ""
+    return embedded_url(hit.text)
 
 
 def best_source_url(answer: str, hits: list[SourceHit]) -> str:
@@ -255,6 +274,19 @@ def unsupported_facts(sentence: str, support: str) -> list[str]:
     return [f for f in facts if f and f.lower() not in low]
 
 
+# (d) a sentence that starts with "Yes" / "No" when the context never answers with "Yes" / "No".
+# Observed 2026-10-12: "No, it would not be helpful to contact the lecturers directly." and
+# "Yes, additional Computer Science electives can be counted ..." - the context only names whom
+# to contact / which modules count; the yes/no verdict was the model's own (every word of the
+# sentence is in the context's question line, so rule b could not catch it).
+_YES_NO_START = re.compile(r"^(Yes|No)\b")
+
+
+def unsupported_yes_no(sentence: str, support: str) -> bool:
+    m = _YES_NO_START.match(sentence)
+    return bool(m) and not re.search(rf"\b{m.group(1)}[.,!]", support)
+
+
 def grounded_text(text: str, support: str, max_sentences: int = 3, dropped: list[str] | None = None) -> str:
     """The sentences of `text` that pass the guard above (at most max_sentences), joined.
     Removed sentences are appended to `dropped` when it is given."""
@@ -271,9 +303,10 @@ def grounded_text(text: str, support: str, max_sentences: int = 3, dropped: list
         ratio = support_ratio(sentence, support)
         if not facts and _NOT_COVERED_STATEMENT.search(sentence):
             ratio = 1.0     # "the sources do not specify the amount" adds no fact - keep it
-        if facts or ratio < MIN_SUPPORT:
-            logger.info("Dropping ungrounded sentence (facts not in context: %s, support %.2f): %r",
-                        facts, ratio, sentence)
+        yes_no = unsupported_yes_no(sentence, support)
+        if facts or ratio < MIN_SUPPORT or yes_no:
+            logger.info("Dropping ungrounded sentence (facts not in context: %s, support %.2f%s): %r",
+                        facts, ratio, ", yes/no not in context" if yes_no else "", sentence)
             dropped.append(sentence)
             continue
         kept.append(sentence)
@@ -287,15 +320,32 @@ _LIST_MARKER = re.compile(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+")
 
 def grounded_lines(text: str, support: str, dropped: list[str] | None = None) -> str:
     """Like grounded_text, but keeps the answer's line structure: every line (with its
-    "- " / "1. " marker) keeps only its grounded sentences; emptied lines disappear."""
+    "- " / "1. " marker) keeps only its grounded sentences; emptied lines disappear.
+
+    A list whose lead-in sentence was dropped is dropped as a whole: its items would stand
+    alone without saying what they are. Observed 2026-10-12 (Chinese Literature
+    eligibility question): the intro of a second list was dropped as ungrounded and one
+    item, "- Your motivation for pursuing the Natural Language Processing program", was
+    left hanging at the end of the answer."""
+    dropped = dropped if dropped is not None else []
     out = []
+    lead_in_dropped = False
     for line in text.splitlines():
         if not line.strip():
             if out and out[-1] != "":
                 out.append("")
             continue
         marker = m.group(0) if (m := _LIST_MARKER.match(line)) else ""
-        kept = grounded_text(line[len(marker):], support, max_sentences=50, dropped=dropped)
+        if marker and lead_in_dropped:
+            logger.info("Dropping list item whose lead-in sentence was dropped: %r", line.strip())
+            dropped.append(line[len(marker):].strip())
+            continue
+        line_dropped: list[str] = []
+        kept = grounded_text(line[len(marker):], support, max_sentences=50, dropped=line_dropped)
+        dropped.extend(line_dropped)
+        if not marker:
+            # the line's LAST sentence is the one that introduces a list below it
+            lead_in_dropped = bool(line_dropped) and " ".join(line.split()).endswith(line_dropped[-1])
         if kept:
             out.append(marker + kept)
     return "\n".join(out).strip()
@@ -318,9 +368,11 @@ def regarding_heading(heading: str) -> str:
 def _parse_titles(reply: str, labels: list[str]) -> dict[str, str]:
     titles = {}
     for line in reply.splitlines():
-        m = re.match(r"^\s*(\d{1,2})\s*[:.)-]\s*(.+?)\s*$", line)
+        # "1: Title", "1. Title", and also "1.: Title" / "1. : Title" (3B, 2026-10-12: the
+        # title came out as ": Course registration deadlines")
+        m = re.match(r"^\s*\**\s*(\d{1,2})\s*[:.)\-–]+\s*(.+?)\s*$", line)
         if m and m.group(1) in labels:
-            title = m.group(2).strip().strip("*\"'").rstrip(".")
+            title = m.group(2).strip().lstrip(":.)-– ").strip("*\"' ").rstrip(".:")
             if 1 <= len(title.split()) <= 8:
                 titles[m.group(1)] = title
     return titles
@@ -387,29 +439,108 @@ def retrieve_contexts(
         logger.info("[multipart 2/5] Q%s: %d chunk(s)%s - %r", sq.label, len(sq.hits),
                     f" (focused from {len(hits)} on {name_bigrams(sq.text)})" if len(sq.hits) < len(hits) else "",
                     sq.text)
+        # which chunks the model will see for this item (to tell a retrieval miss from a
+        # model NOT_ANSWERED when an item comes back "not covered")
+        for hit in sq.hits:
+            logger.info("[multipart 2/5]   Q%s context: %s | score %s | %s", sq.label,
+                        hit.chunk_id or hit.url or hit.source, hit.distance, " ".join(hit.text.split())[:150])
 
 
 # --- stage 3: one answer per sub-question ---------------------------------------------------
+def question_parts(text: str) -> list[str]:
+    """The separate questions of one numbered item: "Can I still register ... late? Are there any
+    registration deadlines ...?" -> two parts. One part (the whole text) when it asks one thing."""
+    parts = [" ".join(q.split()) for q in re.findall(r"[^?]*\?", text)]
+    parts = [q for q in parts if len(q.split()) >= MIN_SUBQUESTION_WORDS]
+    return parts if len(parts) >= 2 else [text]
+
+
+# A NOT_ANSWERED reply although the reranker scored the context as clearly about the question.
+# Observed 2026-10-12: "Would a Bachelor's degree completed in English count as sufficient proof
+# of English proficiency?" got exactly the three proof-of-English chunks (rerank 3.63 / 3.06 /
+# 2.71); the page states the rule ("A MOI (mode of instruction) letter / paper is not
+# sufficient", the exemptions) but no literal yes/no, so the strict per-item prompt gave up.
+# Second call: quote the relevant sentences word for word; grounding still checks them. Below
+# this score (the unrelated FAQ chunk of the same message scored -7.48) "not covered" stays.
+QUOTE_FALLBACK_MIN_SCORE = 2.0
+
+
+def quote_relevant_context(question: str, hits: list[SourceHit], chat: Callable[[ChatPrompt], str]) -> str:
+    """The context sentences relevant to the question, quoted by the model, or "" when no hit
+    scores at least QUOTE_FALLBACK_MIN_SCORE or the model finds nothing relevant."""
+    relevant = [h for h in hits if (h.distance or 0.0) >= QUOTE_FALLBACK_MIN_SCORE]
+    if not relevant:
+        return ""
+    reply = chat(build_relevant_quote_prompt(question, relevant)).strip()
+    logger.info("NOT_ANSWERED, but %d chunk(s) scored >= %.1f - quote fallback reply: %r",
+                len(relevant), QUOTE_FALLBACK_MIN_SCORE, reply)
+    return "" if SUBQUESTION_NOT_ANSWERED in reply else reply
+
+
 def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str]) -> None:
-    """context_i -> answer_i, one model call each. No context -> no call at all."""
+    """context_i -> answer_i, one model call per question part (see question_parts).
+    No context -> no call at all. NOT_ANSWERED with a clearly relevant context -> one more
+    call that quotes the relevant sentences (quote_relevant_context)."""
     for sq in sub_questions:
+        sq.part_answers = []
         if not sq.hits:
             sq.raw_answer = ""
             continue
-        reply = chat(build_subquestion_prompt(sq.text, sq.hits)).strip()
-        sq.raw_answer = "" if SUBQUESTION_NOT_ANSWERED in reply else reply
+        for part in question_parts(sq.text):
+            reply = chat(build_subquestion_prompt(sq.text, sq.hits, part)).strip()
+            if SUBQUESTION_NOT_ANSWERED in reply:
+                reply = quote_relevant_context(part, sq.hits, chat)
+            sq.part_answers.append((part, reply))
+        sq.raw_answer = " ".join(r for _, r in sq.part_answers if r)
         logger.info("[multipart 3/5] Q%s raw answer: %r", sq.label, sq.raw_answer or SUBQUESTION_NOT_ANSWERED)
 
 
 # --- stage 4: grounding validation -----------------------------------------------------------
+NOT_COVERED_PART_TEXT = "The available sources don't cover this part of your question: "
+
+
+def _dup_tokens(text: str) -> set[str]:
+    # words of 4+ letters ("deadlines" ~ "deadline") and numbers ("24:00" -> 24, 00)
+    return {t.lower().rstrip("s").rstrip("e") for t in re.findall(r"[A-Za-zÄÖÜäöüß]{4,}|\d+", text)}
+
+
+def _repeats(sentence: str, earlier: list[str], threshold: float = 0.8) -> bool:
+    """True if at least `threshold` of the sentence's words and numbers are already in one earlier sentence."""
+    words = _dup_tokens(sentence)
+    return bool(words) and any(len(words & _dup_tokens(e)) / len(words) >= threshold for e in earlier)
+
+
 def validate_grounding(sub_questions: list[SubQuestion]) -> None:
-    """answer_i is checked sentence by sentence against context_i (grounded_text)."""
+    """Each part's answer is checked sentence by sentence against context_i (grounded_text).
+    If some parts are answered and others are not, the answer says which part is not covered."""
     for sq in sub_questions:
         sq.dropped = []
-        grounded = grounded_text(sq.raw_answer, sq.context, dropped=sq.dropped) if sq.raw_answer else ""
-        sq.answer = grounded or NOT_COVERED_TEXT
+        parts = sq.part_answers or ([(sq.text, sq.raw_answer)] if sq.raw_answer else [])
+        answered, missing, kept_sentences = [], [], []
+        for part, reply in parts:
+            # line by line, so a quoted list keeps its items on their own lines (2026-10-13: the
+            # proof-of-English exemptions came out as one line "... is met: - Native speaker ...
+            # - Two years ...")
+            grounded = grounded_lines(reply, sq.context, dropped=sq.dropped) if reply else ""
+            # the parts of one item share a context, so the second answer often repeats the
+            # first one in other words (observed: the exam deadlines twice) - keep it once
+            lines = []
+            for line in grounded.splitlines():
+                marker = m.group(0) if (m := _LIST_MARKER.match(line)) else ""
+                new = [x for x in _SENTENCE_BOUNDARY.split(line[len(marker):])
+                       if x and not _repeats(x, kept_sentences)]
+                kept_sentences += new
+                if new:
+                    lines.append(marker + " ".join(new))
+            grounded = "\n".join(lines)
+            (answered if grounded else missing).append(grounded or part)
+        if answered and missing and len(parts) > 1:
+            answered += [f'{NOT_COVERED_PART_TEXT}"{part}"' for part in missing]
+        joiner = "\n" if any("\n" in a for a in answered) else " "
+        sq.answer = joiner.join(answered) if answered else NOT_COVERED_TEXT
         logger.info("[multipart 4/5] Q%s: %s, %d sentence(s) dropped", sq.label,
-                    "grounded" if grounded else "NOT COVERED", len(sq.dropped))
+                    f"grounded ({len(parts) - len(missing)}/{len(parts) or 1} part(s))" if answered else "NOT COVERED",
+                    len(sq.dropped))
 
 
 # --- stage 5: deterministic final assembly ---------------------------------------------------
@@ -448,7 +579,14 @@ def assemble_answer(
 ) -> str:
     """Fixed layout, built in code. The three small generated parts are validated too:
     titles (2-8 words, else the sub-question itself), General information (only what
-    the user's own message says) and Next steps (only what the validated answers say)."""
+    the user's own message says) and Next steps (only what the validated answers say).
+    If NO item is covered, the reply is NOTHING_COVERED_TEXT alone (said once)."""
+    if all(sq.answer == NOT_COVERED_TEXT for sq in sub_questions):
+        # nothing answered at all: one message, no layout, no extra model calls
+        for sq in sub_questions:
+            sq.source_url = ""
+        logger.info("[multipart 5/5] no item covered - answering NOTHING_COVERED_TEXT once")
+        return NOTHING_COVERED_TEXT
     labels = [sq.label for sq in sub_questions]
     titles = _parse_titles(chat(build_titles_prompt([(sq.label, sq.text) for sq in sub_questions])), labels)
 

@@ -15,6 +15,7 @@ class SourceHit(BaseModel):
     distance: float
     category: str = Field(default="general", description="Document category")
     url: str = Field(default="", description="Source URL")
+    chunk_id: str = Field(default="", description="Chunk id in ChromaDB (orders the chunks of one page)")
 
 
 class PrimarySource(BaseModel):

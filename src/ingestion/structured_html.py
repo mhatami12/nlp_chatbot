@@ -28,6 +28,8 @@ from src.ingestion.structured_pdf import StructureError
 DOCUMENT_TYPE = "web_page"
 MAX_CHUNK_CHARS = 1000
 SMALL_SECTION_CHARS = 250          # a sub-section below this joins its sibling
+MAX_LEAD_CHARS = 400               # a list introduction longer than this is not repeated
+_LIST_ITEM = re.compile(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+\S")
 # sidebar widgets whose links are worth keeping (the other widgets are site navigation)
 LINK_WIDGET_HEADINGS = {"Information on the degree program"}
 
@@ -248,11 +250,19 @@ def _pack(prefix: str, units: list[str]) -> list[str]:
         for sentence in (s for s in _SENTENCE_END.split(unit) if s):
             pieces += [sentence] if len(sentence) <= limit else _split_words(sentence, limit)
     chunks, current = [], []
+    lead = ""          # the sentence that introduces the list being packed ("The following tests are accepted ...:")
     for piece in pieces:
+        is_item = bool(_LIST_ITEM.match(piece))
         if current and len(prefix) + sum(len(p) + 1 for p in current) + len(piece) + 1 > MAX_CHUNK_CHARS:
             chunks.append("\n".join([prefix] + current))
-            current = []
+            # a list cut by the size limit: its continuation starts with the list's own
+            # introduction again, so "- TOEFL ..." is not read without "The following tests
+            # are accepted ..." (observed 2026-10-12 on the proof-of-English page)
+            fits = lead and len(prefix) + len(lead) + len(piece) + 2 <= MAX_CHUNK_CHARS
+            current = [lead] if is_item and fits else []
         current.append(piece)
+        if not is_item:
+            lead = piece if len(piece) <= MAX_LEAD_CHARS else ""
     if current:
         chunks.append("\n".join([prefix] + current))
     return chunks
