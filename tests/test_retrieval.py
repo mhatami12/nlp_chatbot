@@ -499,7 +499,7 @@ def test_expand_semester_abbreviations_leaves_urls_and_other_words_alone():
 
 
 def test_embedded_url_accepts_markdown_and_written_out_links_uni_trier_first():
-    from src.retrieval.multipart import _citable_url, embedded_url
+    from src.retrieval.multipart import citable_url, embedded_url
 
     assert embedded_url("Contact [Prof. Dr. Achim Rettinger](https://www.uni-trier.de/x/rettinger).") == (
         "https://www.uni-trier.de/x/rettinger")
@@ -513,7 +513,7 @@ def test_embedded_url_accepts_markdown_and_written_out_links_uni_trier_first():
     assert embedded_url("No link here.") == ""
     hit = SourceHit(text="A: Further details: https://www.uni-trier.de/index.php?id=18269",
                     source="manual-qa:28", url="manual-qa:28", distance=1.0)
-    assert _citable_url(hit) == "https://www.uni-trier.de/index.php?id=18269"
+    assert citable_url(hit) == "https://www.uni-trier.de/index.php?id=18269"
 
 
 def test_format_context_groups_chunks_of_one_page_in_page_order():
@@ -733,3 +733,65 @@ def test_format_context_skips_lines_a_chunk_repeats_from_the_chunk_before():
     m2 = "Module B\nSem.: Wi\nCP: 5"
     plan = [SourceHit(text=m, source="plan", url="plan", chunk_id=f"s_00{i}", distance=1.0) for i, m in enumerate([m1, m2])]
     assert format_context(plan) == "[Source 1]\n" + m1 + "\n" + m2
+
+
+from src.retrieval.multipart import MAX_SOURCE_LINKS, source_urls  # noqa: E402
+
+
+def _deadline_and_documents_hits():
+    deadlines = SourceHit(text="Application period for the winter term: May 1st to May 31st.",
+                          source="https://x.de/application", url="https://x.de/application", distance=4.0)
+    documents = SourceHit(text="Upload your Bachelor transcript and your English certificate in the portal.",
+                          source="https://x.de/faq", url="https://x.de/faq", distance=3.0)
+    return deadlines, documents
+
+
+def test_source_urls_cites_every_page_one_sentence_comes_from():
+    deadlines, documents = _deadline_and_documents_hits()
+    answer = ("The application period for the winter term is May 1st to May 31st. "
+              "Upload your Bachelor transcript and your English certificate in the portal.")
+    # first the page holding most of the whole answer, then the page of the other sentence
+    assert source_urls(answer, [deadlines, documents]) == ["https://x.de/faq", "https://x.de/application"]
+
+
+def test_source_urls_gives_one_link_when_the_answer_comes_from_one_page():
+    deadlines, documents = _deadline_and_documents_hits()
+    answer = "The application period for the winter term is May 1st to May 31st."
+    assert source_urls(answer, [deadlines, documents]) == ["https://x.de/application"]
+    assert source_urls("", [deadlines, documents]) == []
+
+
+def test_source_urls_never_repeats_a_page_and_stops_at_the_limit():
+    hits = [SourceHit(text=f"Topic{c}word appears here only.", source=f"https://x.de/{c}", url=f"https://x.de/{c}",
+                      distance=1.0) for c in "abcde"]
+    # same page twice (two chunks of one page) -> one link
+    hits.append(SourceHit(text="Topicaword appears here only.", source="https://x.de/a", url="https://x.de/a", distance=0.5))
+    answer = " ".join(f"Topic{c}word appears here only." for c in "abcde")
+    urls = source_urls(answer, hits)
+    assert len(urls) == MAX_SOURCE_LINKS and len(set(urls)) == len(urls)
+
+
+def test_multipart_item_lists_every_source_line():
+    deadlines, documents = _deadline_and_documents_hits()
+    contexts = {"When can I apply and what do I upload?": [deadlines, documents],
+                "Is there an interview?": []}
+
+    def fake_chat(prompt):
+        if "short title" in prompt.system:
+            return "1: Application\n2: Interview"
+        if "Restate" in prompt.system:
+            return "You want to apply."
+        if "action-oriented" in prompt.system:
+            return "NONE"
+        if "interview" in prompt.user.lower():
+            return "NOT_ANSWERED"
+        if "upload" in prompt.user.lower() and "apply" not in prompt.user.lower():
+            return "Upload your Bachelor transcript and your English certificate in the portal."
+        return ("The application period for the winter term is May 1st to May 31st. "
+                "Upload your Bachelor transcript and your English certificate in the portal.")
+
+    question = "I want to apply.\n1. When can I apply and what do I upload?\n2. Is there an interview?"
+    answer, subs = run_multipart_pipeline(question, lambda q, k: contexts[q], fake_chat, k=3, max_sub_questions=10)
+    assert "\nSource: https://x.de/faq\nSource: https://x.de/application" in answer
+    assert subs[0].source_url == "https://x.de/faq"
+    assert subs[1].source_urls == []

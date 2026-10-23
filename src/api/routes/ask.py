@@ -7,7 +7,15 @@ from src.api.deps import DeviceSession, get_device_and_session
 from src.api.schemas import AskRequest, AskResponse, PrimarySource
 from src.config import settings
 from src.ingestion.ingestion import ensure_ingested
-from src.retrieval.multipart import NOTHING_COVERED_TEXT, answer_support, document_frequencies, embedded_url
+from src.retrieval.multipart import (
+    MAX_SOURCE_LINKS,
+    NOTHING_COVERED_TEXT,
+    answer_support,
+    citable_url,
+    document_frequencies,
+    embedded_url,
+    source_urls,
+)
 from src.retrieval.retrieval import EmptyCollectionError, answer_question
 from src.services.db import ensure_session, insert_message
 from src.services.gpa_conversion import try_answer_gpa_conversion
@@ -130,8 +138,28 @@ def _select_primary_source(result, question: str) -> PrimarySource | None:
     )
 
 
+def _select_cited_sources(result, primary: PrimarySource | None) -> list[PrimarySource]:
+    """Every page the answer is drawn from: primary first, then each further page that one
+    sentence of the answer comes from (see multipart.source_urls). Empty without a primary."""
+    if primary is None:
+        return []
+    cited = [primary]
+    hit_for_url = {}
+    for hit in result.sources:
+        hit_for_url.setdefault(citable_url(hit), hit)
+    for url in source_urls(result.answer, result.sources):
+        if len(cited) == MAX_SOURCE_LINKS:
+            break
+        if url in {c.url for c in cited} or url not in hit_for_url:
+            continue
+        hit = hit_for_url[url]
+        cited.append(PrimarySource(title=hit.source or url, url=url, category=hit.category))
+    return cited
+
+
 def _persist_exchange(
-    ids: DeviceSession, question: str, answer: str, source: PrimarySource | None
+    ids: DeviceSession, question: str, answer: str, source: PrimarySource | None,
+    cited: list[PrimarySource] = (),
 ) -> None:
     ensure_session(ids.session_id, ids.device_id, question)
     insert_message(ids.session_id, "en", "user", question)
@@ -142,6 +170,7 @@ def _persist_exchange(
         answer,
         source_label=source.title if source else None,
         source_url=source.url if source else None,
+        source_links=[{"title": c.title, "url": c.url, "category": c.category} for c in cited],
     )
 
 
@@ -164,6 +193,7 @@ def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session
             sources=[],
             primary_source=None,
             source=None,
+            cited_sources=[],
             categories_used=["calculator"],
         )
     else:
@@ -199,8 +229,9 @@ def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session
             sources=result.sources,
             primary_source=primary_source,
             source=primary_source,
+            cited_sources=_select_cited_sources(result, primary_source),
             categories_used=result.categories_used,
         )
 
-    _persist_exchange(ids, request.query, ask_response.answer, ask_response.source)
+    _persist_exchange(ids, request.query, ask_response.answer, ask_response.source, ask_response.cited_sources)
     return ask_response

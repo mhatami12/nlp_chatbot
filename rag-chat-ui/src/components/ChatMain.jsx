@@ -139,7 +139,9 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
         return;
       }
 
-      setMessages((prev) => [...prev, { role: 'assistant', text: data.answer, source: data.source || null }]);
+      // every page the answer is drawn from; older backends only send `source`
+      const sources = data.cited_sources?.length ? data.cited_sources : data.source ? [data.source] : [];
+      setMessages((prev) => [...prev, { role: 'assistant', text: data.answer, sources }]);
       setStatus('result');
     } catch (err) {
       if (err.name === 'AbortError') return; // cancelled by a session switch or a newer question
@@ -182,17 +184,22 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
               ) : (
                 <div className="message-text">{message.text}</div>
               )}
-              {message.role === 'assistant' && message.source && (
-                <a
-                  className="source-chip"
-                  href={message.source.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={message.source.title}
-                >
-                  <img src="/uni-trier-logo.jpg" alt="" className="source-chip-icon" />
-                  <span>{t.sourceSiteName}</span>
-                </a>
+              {message.role === 'assistant' && message.sources?.length > 0 && (
+                <div className="source-chips">
+                  {message.sources.map((source, i) => (
+                    <a
+                      key={source.url}
+                      className="source-chip"
+                      href={source.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={source.title}
+                    >
+                      <img src="/uni-trier-logo.jpg" alt="" className="source-chip-icon" />
+                      <span>{message.sources.length > 1 ? `${t.sourceSiteName} ${i + 1}` : t.sourceSiteName}</span>
+                    </a>
+                  ))}
+                </div>
               )}
             </div>
           ))}

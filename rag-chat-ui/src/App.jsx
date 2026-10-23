@@ -3,14 +3,17 @@ import Sidebar from './components/Sidebar.jsx';
 import ChatMain from './components/ChatMain.jsx';
 import { strings } from './i18n/strings.js';
 
-// Messages saved before source persistence existed (or user messages, which
-// never have a source) come back with source_label/source_url as null - the
-// resulting `source: null` is exactly what ChatMain already checks for to
-// skip rendering the chip, so no extra guarding is needed here.
+// `sources`: every page the answer cites (source_links). Messages saved before an
+// answer could cite several pages only have source_label/source_url; user messages
+// have neither, which gives an empty list and no chip.
 const toClientMessage = (m) => ({
   role: m.role,
   text: m.content,
-  source: m.source_url ? { url: m.source_url, title: m.source_label } : null,
+  sources: m.source_links?.length
+    ? m.source_links
+    : m.source_url
+      ? [{ url: m.source_url, title: m.source_label }]
+      : [],
 });
 
 function App() {

@@ -193,3 +193,44 @@ def test_not_covered_answer_has_no_chip():
     assert response.status_code == 200
     assert response.json()["answer"].endswith("Admission Office: admission@uni-trier.de")
     assert response.json()["source"] is None and response.json()["primary_source"] is None
+
+
+def _two_page_answer():
+    return AnswerResult(
+        answer=("The application period for the winter term is May 1st to May 31st. "
+                "Upload your Bachelor transcript and your English certificate in the portal."),
+        prompt="prompt",
+        sources=[
+            SourceHit(text="Application period for the winter term: May 1st to May 31st.",
+                      source="Application", url="https://example.com/application", distance=4.0, category="admission"),
+            SourceHit(text="Upload your Bachelor transcript and your English certificate in the portal.",
+                      source="FAQ", url="https://example.com/faq", distance=3.0, category="admission"),
+        ],
+        categories_used=["admission"],
+    )
+
+
+def test_ask_cites_every_page_the_answer_comes_from():
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
+         patch("src.api.routes.ask.answer_question", return_value=_two_page_answer()):
+        response = client.post("/api/ask", json={"query": "When can I apply and what do I upload?"})
+
+    body = response.json()
+    # primary_source (the page holding most of the answer) first, then the other page
+    assert [s["url"] for s in body["cited_sources"]] == ["https://example.com/faq", "https://example.com/application"]
+    assert body["cited_sources"][0] == body["primary_source"]
+
+    history = client.get("/api/history").json()["messages"]
+    assert [s["url"] for s in history[-1]["source_links"]] == [
+        "https://example.com/faq", "https://example.com/application"]
+
+
+def test_ask_single_page_answer_has_one_cited_source():
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
+         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
+        body = client.post("/api/ask", json={"query": "What is the answer?"}).json()
+    assert [s["url"] for s in body["cited_sources"]] == ["https://example.com/a"]

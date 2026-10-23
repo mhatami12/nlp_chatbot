@@ -31,6 +31,8 @@ class AskResponse(BaseModel):
     sources: list[SourceHit]
     primary_source: PrimarySource | None = None
     source: PrimarySource | None = None
+    # every page the answer is drawn from, primary_source first (empty when there is none)
+    cited_sources: list[PrimarySource] = Field(default_factory=list)
     categories_used: list[str] = Field(default_factory=list, description="Categories used for retrieval")
 
 
@@ -39,6 +41,7 @@ class MessageOut(BaseModel):
     content: str
     source_label: str | None = None
     source_url: str | None = None
+    source_links: list[PrimarySource] = Field(default_factory=list)
     created_at: str
 
 
