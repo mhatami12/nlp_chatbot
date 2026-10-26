@@ -66,7 +66,21 @@ class ChatPrompt:
         return f"[SYSTEM]\n{self.system}\n\n[USER]\n{self.user}"
 
 
-def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
+def with_attachment(user: str, attachment_text: str | None) -> str:
+    """The user message, plus the text of the PDFs the user attached to the question (if any;
+    one block per file, see api/routes/ask.py). The documents only describe the user's
+    situation; the answer still comes from the context."""
+    if not attachment_text:
+        return user
+    return (
+        f"{user}\n\n"
+        "The user attached documents to this question. Use them only to understand the user's "
+        "situation; answer from the context. Their text:\n"
+        f'"""\n{attachment_text}\n"""'
+    )
+
+
+def build_prompt(question: str, hits: list[SourceHit], attachment_text: str | None = None) -> ChatPrompt:
     """Single-question prompt. Multi-part questions are answered item by item with the
     build_*_prompt functions below (see src/retrieval/multipart.py)."""
     logger.info("Building prompt from %d hit(s)", len(hits))
@@ -115,7 +129,7 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
         "arithmetic to translate between them, since no such conversion factor exists in the source.\n"
         f"Context:\n{context}"
     )
-    prompt = ChatPrompt(system=system, user=question)
+    prompt = ChatPrompt(system=system, user=with_attachment(question, attachment_text))
     logger.info("Full prompt sent to model:\n%s", prompt.as_text())
     return prompt
 
@@ -130,7 +144,8 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
 
 
 
-def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str | None = None) -> ChatPrompt:
+def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str | None = None,
+                             attachment_text: str | None = None) -> ChatPrompt:
     """One sub-question, or - when it asks two things ("Can I still register ...? Are there any
     deadlines ...?") - one part of it, answered from its own context. Each part gets its own
     call: asked both at once, the model (3B and 7B) replied NOT_ANSWERED for the whole item when
@@ -161,7 +176,7 @@ def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str
     )
     user = sub_question if not part or part == sub_question else (
         f"{sub_question}\n\nAnswer only this part of the question: {part}")
-    return ChatPrompt(system=system, user=user)
+    return ChatPrompt(system=system, user=with_attachment(user, attachment_text))
 
 
 def build_relevant_quote_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:

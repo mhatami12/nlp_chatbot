@@ -908,12 +908,18 @@ def _log_stop_reason(response) -> None:
         logger.debug("could not determine the stop reason", exc_info=True)
 
 
-def answer_question(collection: "chromadb.Collection", question: str, k: int | None = None) -> AnswerResult:
+def answer_question(
+    collection: "chromadb.Collection", question: str, k: int | None = None, attachment_text: str | None = None,
+) -> AnswerResult:
     """Orchestrates a full retrieval pass: validate -> hybrid retrieve (widened
     pool -> CrossEncoder rerank -> category filter + distance threshold, see
     retrieve()) -> empty-context short circuit (never forces an answer from
     irrelevant context) -> build_prompt -> Settings.llm.chat -> answer
     fabrication guards.
+
+    attachment_text: text of a PDF the user attached. It is added to the answer prompts so
+    the model knows the user's situation; retrieval and the grounding check still use only
+    the knowledge base, so every sentence of the answer is still backed by an official source.
     """
     logger.info("Answering question via LlamaIndex pipeline: %r", question)
     if collection.count() == 0:
@@ -962,7 +968,7 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
             prompts_sent.append(prompt)
             return _chat(prompt)
 
-        answer = answer_multipart(preface, sub_questions, chat, preface_hits)
+        answer = answer_multipart(preface, sub_questions, chat, preface_hits, attachment_text)
         answer = _strip_fabricated_amounts(hits, answer)
         answer = _strip_fabricated_ects_conversion(answer)
         answer = _strip_false_acknowledgment_of_user_details(answer, question)
@@ -976,7 +982,7 @@ def answer_question(collection: "chromadb.Collection", question: str, k: int | N
         # Same flow with a single question: Q -> retrieval -> context -> answer ->
         # grounding validation (every sentence checked against the context; lists keep
         # their lines). Nothing grounded left -> NOTHING_COVERED_TEXT instead of a guess.
-        chat_prompt = build_prompt(question, hits)
+        chat_prompt = build_prompt(question, hits, attachment_text)
         raw_answer = _chat(chat_prompt)
         if SUBQUESTION_NOT_ANSWERED in raw_answer:
             # clearly relevant context but no literal answer: quote it (see multipart.py)

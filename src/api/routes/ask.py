@@ -1,7 +1,7 @@
 import logging
 import re
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from src.api.deps import DeviceSession, get_device_and_session
 from src.api.schemas import AskRequest, AskResponse, PrimarySource
@@ -17,6 +17,7 @@ from src.retrieval.multipart import (
     source_urls,
 )
 from src.retrieval.retrieval import EmptyCollectionError, answer_question
+from src.services.attachments import AttachmentError, validate_and_extract_pdf
 from src.services.db import ensure_session, insert_message
 from src.services.gpa_conversion import try_answer_gpa_conversion
 from src.vectordb.chroma_client import get_collection
@@ -174,20 +175,18 @@ def _persist_exchange(
     )
 
 
-@router.post("/ask", response_model=AskResponse)
-def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session)) -> AskResponse:
-    logger.info(
-        "Received /ask request: query=%r k=%d use_category_filter=%s",
-        request.query,
-        request.k,
-        request.use_category_filter,
-    )
+def _answer(
+    query: str, k: int, ids: DeviceSession,
+    attachment_text: str | None = None, attachment_names: list[str] = (),
+) -> AskResponse:
+    """The answer to one question (POST /ask and POST /ask/attachment), saved to the chat
+    history. attachment_text: text of the attached PDFs, used in the answer prompts only."""
     collection = get_collection()
 
-    gpa_answer = try_answer_gpa_conversion(request.query)
+    gpa_answer = try_answer_gpa_conversion(query)
     if gpa_answer is not None:
         ask_response = AskResponse(
-            question=request.query,
+            question=query,
             answer=gpa_answer,
             prompt="Deterministic GPA conversion",
             sources=[],
@@ -204,7 +203,7 @@ def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
         try:
-            result = answer_question(collection, request.query, request.k)
+            result = answer_question(collection, query, k, attachment_text=attachment_text)
         except EmptyCollectionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -220,10 +219,10 @@ def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session
         primary_source = (
             None
             if result.multipart or result.answer == NOTHING_COVERED_TEXT
-            else _select_primary_source(result, request.query)
+            else _select_primary_source(result, query)
         )
         ask_response = AskResponse(
-            question=request.query,
+            question=query,
             answer=result.answer,
             prompt=result.prompt,
             sources=result.sources,
@@ -233,5 +232,46 @@ def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session
             categories_used=result.categories_used,
         )
 
-    _persist_exchange(ids, request.query, ask_response.answer, ask_response.source, ask_response.cited_sources)
+    ask_response.attachments_used = list(attachment_names)
+    # the history shows the attached files' names under the question (never their content)
+    saved_question = "\n".join([query] + [f"\U0001F4CE {name}" for name in attachment_names])
+    _persist_exchange(ids, saved_question, ask_response.answer, ask_response.source, ask_response.cited_sources)
     return ask_response
+
+
+@router.post("/ask", response_model=AskResponse)
+def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session)) -> AskResponse:
+    logger.info(
+        "Received /ask request: query=%r k=%d use_category_filter=%s",
+        request.query,
+        request.k,
+        request.use_category_filter,
+    )
+    return _answer(request.query, request.k, ids)
+
+
+@router.post("/ask/attachment", response_model=AskResponse)
+def ask_with_attachment(
+    query: str = Form(..., min_length=1),
+    k: int = Form(default=settings.default_k, ge=1, le=20),
+    files: list[UploadFile] = File(...),
+    ids: DeviceSession = Depends(get_device_and_session),
+) -> AskResponse:
+    """A question with up to settings.max_attachments PDFs attached (multipart/form-data:
+    query, files, optional k). The PDFs are read in memory for this request only; an unusable
+    file -> 400 with the reason (naming the file)."""
+    names = [f.filename or f"attachment{i}.pdf" for i, f in enumerate(files, 1)]
+    logger.info("Received /ask/attachment request: query=%r files=%r", query, names)
+    if len(files) > settings.max_attachments:
+        raise HTTPException(status_code=400,
+                            detail=f"You can attach up to {settings.max_attachments} PDFs.")
+    blocks = []
+    for name, file in zip(names, files):
+        # read at most one byte more than allowed, so a huge upload is never read whole
+        content = file.file.read(settings.max_attachment_size_bytes + 1)
+        try:
+            text = validate_and_extract_pdf(name, file.content_type or "", content)
+        except AttachmentError as exc:
+            raise HTTPException(status_code=400, detail=f"{name}: {exc}") from exc
+        blocks.append(f"[{name}]\n{text}")
+    return _answer(query, k, ids, "\n\n".join(blocks), names)
