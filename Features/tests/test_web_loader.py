@@ -1,0 +1,271 @@
+from unittest.mock import Mock, patch
+
+import pytest
+import requests
+
+from app.services import web_loader
+
+
+def test_load_source_urls_reads_yaml(tmp_path):
+    config = tmp_path / "sources.yaml"
+    config.write_text("sources:\n  - https://example.com/a\n  - https://example.com/b\n")
+
+    assert web_loader.load_source_urls(config) == [
+        web_loader.SourceConfig(url="https://example.com/a"),
+        web_loader.SourceConfig(url="https://example.com/b"),
+    ]
+
+
+def test_load_source_urls_reads_structured_yaml_entries(tmp_path):
+    config = tmp_path / "sources.yaml"
+    config.write_text(
+        "sources:\n"
+        "  - url: https://example.com/a\n"
+        "    category: admission\n"
+        "    label: Admissions\n"
+    )
+
+    assert web_loader.load_source_urls(config) == [
+        web_loader.SourceConfig(
+            url="https://example.com/a",
+            category="admission",
+            label="Admissions",
+        )
+    ]
+
+
+def test_load_source_urls_missing_file_returns_empty(tmp_path):
+    assert web_loader.load_source_urls(tmp_path / "does_not_exist.yaml") == []
+
+
+def test_load_source_urls_empty_file_returns_empty(tmp_path):
+    config = tmp_path / "sources.yaml"
+    config.write_text("")
+    assert web_loader.load_source_urls(config) == []
+
+
+def test_extract_text_from_html_strips_boilerplate():
+    html = b"""
+    <html><head><style>.x{color:red}</style></head>
+    <body>
+        <script>alert(1)</script>
+        <nav>Nav bar</nav>
+        <h1>Title</h1>
+        <p>Real content here.</p>
+        <footer>Footer text</footer>
+    </body></html>
+    """
+    text = web_loader._extract_text_from_html(html)
+    assert "Real content here." in text
+    assert "alert(1)" not in text
+    assert "Nav bar" not in text
+    assert "Footer text" not in text
+
+
+def test_extract_text_from_pdf_roundtrip():
+    fitz = pytest.importorskip("fitz")
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Hello from PDF")
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    assert "Hello from PDF" in web_loader._extract_text_from_pdf(pdf_bytes)
+
+
+def test_extract_links_resolves_relative_urls_and_skips_junk():
+    html = b"""
+    <html><body>
+        <a href="/en/page-one">Page one</a>
+        <a href="https://www.uni-trier.de/en/page-two">Page two</a>
+        <a href="#section">Same-page anchor</a>
+        <a href="mailto:someone@uni-trier.de">Email</a>
+        <a href="tel:+491234">Phone</a>
+        <a href="javascript:void(0)">JS link</a>
+        <a href="https://external-site.com/other">External</a>
+    </body></html>
+    """
+    links = web_loader.extract_links(html, "https://www.uni-trier.de/en/start")
+
+    assert links == [
+        "https://www.uni-trier.de/en/page-one",
+        "https://www.uni-trier.de/en/page-two",
+        "https://external-site.com/other",
+    ]
+
+
+def test_is_allowed_domain_matches_subdomains_only():
+    allowed = ["uni-trier.de"]
+    assert web_loader._is_allowed_domain("https://www.uni-trier.de/en/page", allowed)
+    assert web_loader._is_allowed_domain("https://uni-trier.de/en/page", allowed)
+    assert not web_loader._is_allowed_domain("https://uni-trier.de.evil.com/en/page", allowed)
+    assert not web_loader._is_allowed_domain("https://external-site.com/page", allowed)
+
+
+def test_crawl_web_documents_follows_internal_links_and_respects_depth():
+    pages = {
+        "https://www.uni-trier.de/seed": (
+            b'<html><body><a href="/child">child</a>'
+            b'<a href="https://external.com/x">external</a></body></html>',
+            "text/html",
+        ),
+        "https://www.uni-trier.de/child": (
+            b'<html><body><a href="/grandchild">grandchild</a></body></html>',
+            "text/html",
+        ),
+        "https://www.uni-trier.de/grandchild": (
+            b"<html><body>leaf content</body></html>",
+            "text/html",
+        ),
+    }
+
+    def fake_fetch(url, **kwargs):
+        html, content_type = pages[url]
+        response = Mock()
+        response.raise_for_status = Mock()
+        response.headers = {"content-type": content_type}
+        response.content = html
+        return response
+
+    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch):
+        docs = web_loader.crawl_web_documents(
+            ["https://www.uni-trier.de/seed"],
+            web_loader.CrawlConfig(max_depth=1, allowed_domains=["uni-trier.de"]),
+        )
+
+    sources = {d["source"] for d in docs}
+    assert sources == {
+        "https://www.uni-trier.de/seed",
+        "https://www.uni-trier.de/child",
+    }
+
+
+def test_crawl_web_documents_propagates_seed_category_to_nested_links():
+    pages = {
+        "https://www.uni-trier.de/seed": (
+            b'<html><body><a href="/child">child</a></body></html>',
+            "text/html",
+        ),
+        "https://www.uni-trier.de/child": (
+            b"<html><body>Fee details for international students.</body></html>",
+            "text/html",
+        ),
+    }
+
+    def fake_fetch(url, **kwargs):
+        html, content_type = pages[url]
+        response = Mock()
+        response.raise_for_status = Mock()
+        response.headers = {"content-type": content_type}
+        response.content = html
+        return response
+
+    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch):
+        docs = web_loader.crawl_web_documents(
+            [web_loader.SourceConfig(url="https://www.uni-trier.de/seed", category="tuition")],
+            web_loader.CrawlConfig(max_depth=1, allowed_domains=["uni-trier.de"]),
+        )
+
+    nested_doc = next(doc for doc in docs if doc["url"] == "https://www.uni-trier.de/child")
+    assert nested_doc["seed_url"] == "https://www.uni-trier.de/seed"
+    assert nested_doc["category"] == "tuition"
+
+
+def test_crawl_web_documents_visits_each_url_once():
+    call_count = {"n": 0}
+
+    def fake_fetch(url, **kwargs):
+        call_count["n"] += 1
+        response = Mock()
+        response.raise_for_status = Mock()
+        response.headers = {"content-type": "text/html"}
+        response.content = b'<html><body><a href="/a">a</a><a href="/b">b</a></body></html>'
+        return response
+
+    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch):
+        web_loader.crawl_web_documents(
+            ["https://www.uni-trier.de/a", "https://www.uni-trier.de/b"],
+            web_loader.CrawlConfig(max_depth=2, allowed_domains=["uni-trier.de"]),
+        )
+
+    assert call_count["n"] == 2
+
+
+def test_normalize_url_collapses_trailing_slash_variants():
+    assert web_loader._normalize_url("https://www.uni-trier.de/en") == web_loader._normalize_url(
+        "https://www.uni-trier.de/en/"
+    )
+
+
+def test_crawl_web_documents_dedupes_trailing_slash_variants_across_links():
+    def fake_fetch(url, **kwargs):
+        response = Mock()
+        response.raise_for_status = Mock()
+        response.headers = {"content-type": "text/html"}
+        response.content = (
+            b'<html><body><a href="/en">a</a><a href="/en/">a again</a></body></html>'
+        )
+        return response
+
+    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch) as mock_fetch:
+        docs = web_loader.crawl_web_documents(
+            ["https://www.uni-trier.de/seed"],
+            web_loader.CrawlConfig(max_depth=1),
+        )
+
+    fetched_urls = [call.args[0] for call in mock_fetch.call_args_list]
+    assert fetched_urls.count("https://www.uni-trier.de/en") == 1
+    assert len({d["id"] for d in docs}) == len(docs)
+
+
+def test_crawl_web_documents_skips_excluded_urls():
+    def fake_fetch(url, **kwargs):
+        response = Mock()
+        response.raise_for_status = Mock()
+        response.headers = {"content-type": "text/html"}
+        response.content = b'<html><body><a href="/blocked">blocked</a></body></html>'
+        return response
+
+    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch) as mock_fetch:
+        web_loader.crawl_web_documents(
+            ["https://www.uni-trier.de/seed"],
+            web_loader.CrawlConfig(max_depth=1, excluded_urls=["/blocked"]),
+        )
+
+    fetched_urls = [call.args[0] for call in mock_fetch.call_args_list]
+    assert "https://www.uni-trier.de/blocked" not in fetched_urls
+
+
+def test_crawl_web_documents_stops_recursing_past_max_depth():
+    def fake_fetch(url, **kwargs):
+        response = Mock()
+        response.raise_for_status = Mock()
+        response.headers = {"content-type": "text/html"}
+        response.content = b'<html><body><a href="/next">next</a></body></html>'
+        return response
+
+    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch) as mock_fetch:
+        web_loader.crawl_web_documents(
+            ["https://www.uni-trier.de/seed"],
+            web_loader.CrawlConfig(max_depth=0),
+        )
+
+    assert mock_fetch.call_count == 1
+
+
+def test_crawl_web_documents_respects_max_pages_safety_cap():
+    def fake_fetch(url, **kwargs):
+        response = Mock()
+        response.raise_for_status = Mock()
+        response.headers = {"content-type": "text/html"}
+        n = int(url.rsplit("/", 1)[-1]) if url.rsplit("/", 1)[-1].isdigit() else 0
+        response.content = f'<html><body><a href="/{n + 1}">next</a></body></html>'.encode()
+        return response
+
+    with patch("app.services.web_loader._fetch_url", side_effect=fake_fetch):
+        docs = web_loader.crawl_web_documents(
+            ["https://www.uni-trier.de/0"],
+            web_loader.CrawlConfig(max_depth=100, max_pages=3),
+        )
+
+    assert len(docs) <= 3

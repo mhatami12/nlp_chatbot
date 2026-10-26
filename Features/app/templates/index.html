@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NLP Chatbot</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f7f7f8;
+    --panel: #ffffff;
+    --border: #e0e0e6;
+    --text: #1b1b1f;
+    --muted: #6b6b76;
+    --accent: #3355ff;
+    --accent-text: #ffffff;
+    --error-bg: #fdecea;
+    --error-text: #86241a;
+    --success-bg: #e9f9ee;
+    --success-text: #14532d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a;
+      --panel: #1f1f24;
+      --border: #333339;
+      --text: #f0f0f2;
+      --muted: #9a9aa5;
+      --error-bg: #3a1f1c;
+      --error-text: #f6a49a;
+      --success-bg: #16321f;
+      --success-text: #86e6a4;
+    }
+  }
+  * { box-sizing: border-box; }
+  html {
+    height: 100%;
+  }
+  body {
+    min-height: 100%;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    overflow-y: auto;
+  }
+  main {
+    max-width: 1020px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 1.75rem 1.25rem 3.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+  }
+  h1 {
+    font-size: 1.5rem;
+    margin-bottom: 0.25rem;
+    flex-shrink: 0;
+  }
+  p.subtitle {
+    color: var(--muted);
+    margin-top: 0;
+    margin-bottom: 1.25rem;
+    flex-shrink: 0;
+  }
+  section.panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.35rem 1.5rem;
+    position: relative;
+    clear: both;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  #result-panel {
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  #ask-panel {
+    position: relative;
+    clear: both;
+  }
+  section.panel h2 {
+    font-size: 1rem;
+    margin: 0 0 0.75rem;
+  }
+  label {
+    display: block;
+    font-size: 0.85rem;
+    color: var(--muted);
+    margin-bottom: 0.35rem;
+  }
+  textarea, input[type="number"] {
+    width: 100%;
+    font: inherit;
+    padding: 0.6rem 0.7rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+  }
+  textarea {
+    resize: vertical;
+    min-height: 4.5rem;
+  }
+  .row {
+    display: flex;
+    gap: 1rem;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    margin-top: 0.9rem;
+  }
+  .row .field { flex: 1; min-width: 140px; }
+  .attachment-preview {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.45rem;
+    font-size: 0.82rem;
+    color: var(--muted);
+  }
+  .attachment-preview span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .attachment-preview button {
+    padding: 0.25rem 0.6rem;
+    font-size: 0.78rem;
+  }
+  button {
+    font: inherit;
+    font-weight: 600;
+    padding: 0.6rem 1.1rem;
+    border-radius: 8px;
+    border: none;
+    cursor: pointer;
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+  button.secondary {
+    background: transparent;
+    color: var(--accent);
+    border: 1px solid var(--accent);
+  }
+  button:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .status {
+    margin-top: 0.85rem;
+    padding: 0.6rem 0.75rem;
+    border-radius: 8px;
+    font-size: 0.9rem;
+    display: none;
+  }
+  .status.visible { display: block; }
+  .status.error { background: var(--error-bg); color: var(--error-text); }
+  .status.success { background: var(--success-bg); color: var(--success-text); }
+  .status.loading { background: var(--bg); color: var(--muted); border: 1px dashed var(--border); }
+  .answer {
+    white-space: pre-wrap;
+    line-height: 1.5;
+    margin-top: 1rem;
+  }
+  .sources {
+    margin-top: 1rem;
+    border-top: 1px solid var(--border);
+    padding-top: 0.75rem;
+  }
+  .primary-source {
+    margin-top: 0.9rem;
+    padding: 0.75rem 0.85rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+  }
+  .primary-source .label {
+    display: block;
+    margin-bottom: 0.35rem;
+    font-size: 0.75rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .primary-source a {
+    color: var(--accent);
+    font-weight: 600;
+    word-break: break-all;
+  }
+  .sources h3 {
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    margin: 0 0 0.5rem;
+  }
+  .source-item {
+    padding: 0.55rem 0.85rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 0.45rem;
+    background: color-mix(in srgb, var(--accent) 4%, var(--panel));
+    font-size: 0.88rem;
+  }
+  .source-item .meta {
+    color: var(--muted);
+    font-size: 0.85rem;
+    word-break: break-all;
+  }
+  .source-item .meta a {
+    color: var(--accent);
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .chat-log {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    max-height: 520px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-right: 0.35rem;
+    margin-top: 0.5rem;
+  }
+  .message {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.15rem 1.35rem;
+    line-height: 1.6;
+    font-size: 0.96rem;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+  .message .body {
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.6;
+  }
+  .message.user {
+    background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+  }
+  .message.assistant {
+    background: var(--panel);
+  }
+  .message .role {
+    display: block;
+    font-size: 0.75rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 0.5rem;
+    font-weight: 600;
+  }
+  .message .body a {
+    color: var(--accent);
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    word-break: break-all;
+  }
+  .message .body a:hover {
+    opacity: 0.85;
+  }
+  .spinner {
+    display: inline-block;
+    width: 0.85em;
+    height: 0.85em;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+    margin-right: 0.4em;
+    vertical-align: -0.1em;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<main>
+  <h1>NLP Chatbot</h1>
+  <p class="subtitle">
+    Ask a question and get an answer from the University of Trier knowledge base. The knowledge
+    base is kept up to date automatically — the first question after a resource change may take a
+    little longer while it refreshes in the background.
+  </p>
+
+  {% include "partials/disclaimer.html" %}
+
+  <section class="panel" id="result-panel">
+    <h2>Chat</h2>
+    <div id="chat-log" class="chat-log" aria-live="polite"></div>
+  </section>
+
+  <section class="panel" id="ask-panel">
+    <h2>Ask a question</h2>
+    <form id="ask-form" data-default-k="{{ default_k }}">
+      <label for="question">Question</label>
+      <textarea id="question" name="question" required placeholder="e.g. What are the admission requirements?"></textarea>
+      <div class="row">
+        <div class="field">
+          <label for="attachment">Attach a PDF (optional)</label>
+          <input id="attachment" name="attachment" type="file" accept="application/pdf,.pdf">
+          <div id="attachment-preview" class="attachment-preview" style="display: none;">
+            <span id="attachment-preview-name"></span>
+            <button id="attachment-remove-btn" type="button" class="secondary">Remove</button>
+          </div>
+        </div>
+        <div class="field" style="flex: 0;">
+          <button id="ask-btn" type="submit">Ask</button>
+        </div>
+      </div>
+    </form>
+    <div id="ask-status" class="status" role="status"></div>
+  </section>
+</main>
+
+<script>
+  function setStatus(el, kind, message) {
+    el.className = "status visible " + kind;
+    el.innerHTML = message;
+  }
+
+  function clearStatus(el) {
+    el.className = "status";
+    el.textContent = "";
+  }
+
+  async function parseErrorDetail(response) {
+    try {
+      const body = await response.json();
+      if (Array.isArray(body.detail)) {
+        return body.detail.map((e) => e.msg || JSON.stringify(e)).join("; ");
+      }
+      return body.detail || response.statusText;
+    } catch {
+      return response.statusText;
+    }
+  }
+
+  const askForm = document.getElementById("ask-form");
+  const askBtn = document.getElementById("ask-btn");
+  const askStatus = document.getElementById("ask-status");
+  const resultPanel = document.getElementById("result-panel");
+  const chatLog = document.getElementById("chat-log");
+  const attachmentInput = document.getElementById("attachment");
+  const attachmentPreview = document.getElementById("attachment-preview");
+  const attachmentPreviewName = document.getElementById("attachment-preview-name");
+  const attachmentRemoveBtn = document.getElementById("attachment-remove-btn");
+
+  function updateAttachmentPreview() {
+    const file = attachmentInput.files && attachmentInput.files[0];
+    if (file) {
+      attachmentPreviewName.textContent = file.name;
+      attachmentPreview.style.display = "flex";
+    } else {
+      attachmentPreview.style.display = "none";
+    }
+  }
+
+  attachmentInput.addEventListener("change", updateAttachmentPreview);
+
+  attachmentRemoveBtn.addEventListener("click", () => {
+    attachmentInput.value = "";
+    updateAttachmentPreview();
+  });
+
+  function formatTextWithLinks(container, text) {
+    container.innerHTML = "";
+    const urlRegex = /(https?:\/\/[^\s)\]>"',]+)/g;
+    const parts = text.split(urlRegex);
+
+    parts.forEach((part) => {
+      if (/^https?:\/\//i.test(part)) {
+        const cleanUrl = part.replace(/[.,;)>"']+$/, "");
+        const trailing = part.slice(cleanUrl.length);
+
+        const a = document.createElement("a");
+        a.href = cleanUrl;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = cleanUrl;
+        container.appendChild(a);
+
+        if (trailing) {
+          container.appendChild(document.createTextNode(trailing));
+        }
+      } else {
+        container.appendChild(document.createTextNode(part));
+      }
+    });
+  }
+
+  function appendMessage(role, text, sources = [], primarySource = null, attachmentName = null) {
+    const item = document.createElement("div");
+    item.className = `message ${role}`;
+
+    const roleLabel = document.createElement("span");
+    roleLabel.className = "role";
+    roleLabel.textContent = role === "user" ? "You" : "Assistant";
+    item.appendChild(roleLabel);
+
+    const body = document.createElement("div");
+    body.className = "body";
+    formatTextWithLinks(body, text);
+    item.appendChild(body);
+
+    if (attachmentName) {
+      const attachmentTag = document.createElement("div");
+      attachmentTag.className = "meta";
+      attachmentTag.textContent = `\ud83d\udcce ${attachmentName}`;
+      item.appendChild(attachmentTag);
+    }
+
+    chatLog.appendChild(item);
+    resultPanel.style.display = "flex";
+    item.scrollIntoView({ behavior: "smooth", block: "end" });
+    return item;
+  }
+
+  askForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const questionInput = document.getElementById("question");
+    const question = questionInput.value.trim();
+    const defaultK = parseInt(askForm.dataset.defaultK, 10) || 4;
+    const kInput = document.getElementById("k");
+    const k = kInput ? (parseInt(kInput.value, 10) || defaultK) : defaultK;
+    const attachmentFile = attachmentInput.files && attachmentInput.files[0];
+    if (!question) return;
+
+    askBtn.disabled = true;
+    setStatus(askStatus, "loading", '<span class="spinner"></span>Preparing knowledge base and generating answer…');
+    const pendingUserMessage = appendMessage("user", question, [], null, attachmentFile ? attachmentFile.name : null);
+
+    try {
+      let response;
+      if (attachmentFile) {
+        const formData = new FormData();
+        formData.append("question", question);
+        formData.append("k", String(k));
+        formData.append("file", attachmentFile);
+        response = await fetch("/ask/attachment", { method: "POST", body: formData });
+      } else {
+        response = await fetch("/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question, k }),
+        });
+      }
+      if (!response.ok) {
+        throw new Error(await parseErrorDetail(response));
+      }
+      const data = await response.json();
+
+      appendMessage("assistant", data.answer, data.sources || [], data.primary_source || null);
+      clearStatus(askStatus);
+      questionInput.value = "";
+      attachmentInput.value = "";
+      updateAttachmentPreview();
+      questionInput.focus();
+    } catch (err) {
+      if (attachmentFile) {
+        pendingUserMessage.remove();
+        if (!chatLog.children.length) {
+          resultPanel.style.display = "none";
+        }
+      }
+      setStatus(askStatus, "error", `Could not get an answer: ${err.message}`);
+    } finally {
+      askBtn.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
