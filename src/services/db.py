@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -62,6 +63,11 @@ def init_db() -> None:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(sessions)")}
         if "preview" not in columns:
             conn.execute("ALTER TABLE sessions ADD COLUMN preview TEXT")
+        # every page an answer cites, as a JSON list of {title, url, category}; databases
+        # created before answers could cite more than one page get the column added
+        message_columns = {row["name"] for row in conn.execute("PRAGMA table_info(messages)")}
+        if "source_links" not in message_columns:
+            conn.execute("ALTER TABLE messages ADD COLUMN source_links TEXT")
 
 
 def ensure_session(session_id: str, device_id: str, first_question: str) -> None:
@@ -85,23 +91,28 @@ def insert_message(
     content: str,
     source_label: str | None = None,
     source_url: str | None = None,
+    source_links: list[dict] | None = None,
 ) -> None:
     with get_db() as conn:
         conn.execute(
-            "INSERT INTO messages (session_id, lang, role, content, source_label, source_url, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (session_id, lang, role, content, source_label, source_url, _now()),
+            "INSERT INTO messages (session_id, lang, role, content, source_label, source_url, "
+            "source_links, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, lang, role, content, source_label, source_url,
+             json.dumps(source_links) if source_links else None, _now()),
         )
 
 
 def get_messages(session_id: str, lang: str) -> list[dict]:
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT role, content, source_label, source_url, created_at FROM messages "
+            "SELECT role, content, source_label, source_url, source_links, created_at FROM messages "
             "WHERE session_id = ? AND lang = ? ORDER BY created_at, id",
             (session_id, lang),
         ).fetchall()
-    return [dict(row) for row in rows]
+    messages = [dict(row) for row in rows]
+    for message in messages:
+        message["source_links"] = json.loads(message["source_links"]) if message["source_links"] else []
+    return messages
 
 
 def get_sessions_for_device(device_id: str) -> list[dict]:

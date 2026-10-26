@@ -248,11 +248,19 @@ body {
   color: var(--uni-blue);
   word-break: break-all;
 }
-.source-chip-inline {
+/* one row of source chips: under an answer, or a multi-part item's "Source:" lines */
+.source-chips {
   display: flex;
-  margin-top: 4px;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  max-width: 100%;
+}
+.source-chips-inline {
   margin-bottom: 2px;
   white-space: nowrap;
+}
+.source-chips-inline .source-chip {
+  margin-top: 4px;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;

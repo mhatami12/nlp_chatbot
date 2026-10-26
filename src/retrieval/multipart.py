@@ -71,7 +71,8 @@ class SubQuestion:
     raw_answer: str = ""            # stage 3: what the model replied
     answer: str = ""                # stage 4: validated answer (or NOT_COVERED_TEXT)
     dropped: list[str] = field(default_factory=list)      # stage 4: removed sentences
-    source_url: str = ""            # stage 5: link shown under this item's answer
+    source_url: str = ""            # stage 5: first link shown under this item's answer
+    source_urls: list[str] = field(default_factory=list)  # stage 5: all links shown under it
     part_answers: list[tuple[str, str]] = field(default_factory=list)   # stage 3: (question part, raw reply)
 
     @property
@@ -237,7 +238,7 @@ def embedded_url(text: str) -> str:
     return (uni or urls or [""])[0]
 
 
-def _citable_url(hit: SourceHit) -> str:
+def citable_url(hit: SourceHit) -> str:
     """A real URL for a hit: its own url, or for a manual-QA entry (url "manual-qa:<id>")
     a link written in its text; "" if there is none."""
     url = hit.url or hit.source or ""
@@ -246,18 +247,62 @@ def _citable_url(hit: SourceHit) -> str:
     return embedded_url(hit.text)
 
 
+def _best_source(answer: str, hits: list[SourceHit], freq: dict[str, int]) -> tuple[float, str]:
+    """(support, url) of the hit with a citable URL that contains the most of `answer`
+    (weighted answer_support rounded to 0.1, rank order breaks ties); (0.0, "") if none."""
+    best = None
+    for i, hit in enumerate(hits):
+        url = citable_url(hit)
+        if not url:
+            continue
+        candidate = (round(answer_support(answer, hit.text, freq, len(hits)), 1), -i, url)
+        if best is None or candidate > best:
+            best = candidate
+    return (best[0], best[2]) if best else (0.0, "")
+
+
 def best_source_url(answer: str, hits: list[SourceHit]) -> str:
     """URL of the hit the answer most likely came from (weighted answer_support, rank
     order breaks ties); hits without a citable URL are skipped. "" if none."""
-    candidates = [(h, _citable_url(h)) for h in hits]
-    candidates = [(h, u) for h, u in candidates if u]
-    if not candidates or not answer:
+    if not answer or not hits:
         return ""
-    freq = document_frequencies([h.text for h in hits])
-    scored = [(round(answer_support(answer, h.text, freq, len(hits)), 1), -i, u)
-              for i, (h, u) in enumerate(candidates)]
-    support, _, url = max(scored)
+    support, url = _best_source(answer, hits, document_frequencies([h.text for h in hits]))
     return url if support > 0 else ""
+
+
+# at most this many links under one answer
+MAX_SOURCE_LINKS = 3
+
+
+def answer_sentences(answer: str) -> list[str]:
+    """The sentences of an answer, line by line, without list markers."""
+    sentences: list[str] = []
+    for line in answer.splitlines():
+        line = _LIST_MARKER.sub("", line).strip()
+        sentences.extend(s.strip() for s in _SENTENCE_BOUNDARY.split(line) if s.strip())
+    return sentences
+
+
+def source_urls(answer: str, hits: list[SourceHit]) -> list[str]:
+    """All links an answer is drawn from, at most MAX_SOURCE_LINKS, without repeats.
+
+    The first one is best_source_url(answer) - the page that contains most of the whole
+    answer. A further page is added when one sentence of the answer comes from it: that
+    sentence's best-matching page is a different one and holds at least MIN_SUPPORT of
+    the sentence (weighted). Example: an answer whose deadline sentence comes from the
+    application page and whose document sentence comes from the FAQ cites both."""
+    first = best_source_url(answer, hits)
+    if not first:
+        return []
+    urls = [first]
+    freq = document_frequencies([h.text for h in hits])
+    for sentence in answer_sentences(answer):
+        if len(urls) == MAX_SOURCE_LINKS:
+            break
+        support, url = _best_source(sentence, hits, freq)
+        if url and url not in urls and support >= MIN_SUPPORT:
+            urls.append(url)
+    return urls
 
 
 def support_ratio(sentence: str, support: str) -> float:
@@ -585,6 +630,7 @@ def assemble_answer(
         # nothing answered at all: one message, no layout, no extra model calls
         for sq in sub_questions:
             sq.source_url = ""
+            sq.source_urls = []
         logger.info("[multipart 5/5] no item covered - answering NOTHING_COVERED_TEXT once")
         return NOTHING_COVERED_TEXT
     labels = [sq.label for sq in sub_questions]
@@ -611,10 +657,11 @@ def assemble_answer(
             current_heading = sq.heading
             parts.append(regarding_heading(sq.heading))
         title = titles.get(sq.label) or _fallback_title(sq.text)
-        # each item cites the chunk ITS answer came from (not one link for the whole reply)
-        sq.source_url = best_source_url(sq.answer, sq.hits) if sq.answer != NOT_COVERED_TEXT else ""
-        source_line = f"\nSource: {sq.source_url}" if sq.source_url else ""
-        parts.append(f"{sq.label}. {title}\n{sq.answer}{source_line}")
+        # each item cites the pages ITS answer came from (not one link for the whole reply)
+        sq.source_urls = source_urls(sq.answer, sq.hits) if sq.answer != NOT_COVERED_TEXT else []
+        sq.source_url = sq.source_urls[0] if sq.source_urls else ""
+        source_lines = "".join(f"\nSource: {url}" for url in sq.source_urls)
+        parts.append(f"{sq.label}. {title}\n{sq.answer}{source_lines}")
     parts.append("Next steps\n" + (next_steps or NEXT_STEPS_FALLBACK))
     logger.info("[multipart 5/5] assembled %d item(s), %d not covered", len(sub_questions),
                 sum(1 for sq in sub_questions if sq.answer == NOT_COVERED_TEXT))

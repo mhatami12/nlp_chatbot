@@ -8,7 +8,7 @@
 #
 # Call hierarchy (file:line as of 2026-10-13; in IPython,  fn??  shows the current source):
 #
-#   ask()                                    src/api/routes/ask.py:149
+#   ask()                                    src/api/routes/ask.py:178
 #   ├─ get_collection()                      src/vectordb/chroma_client.py:60
 #   ├─ try_answer_gpa_conversion()           src/services/gpa_conversion.py:122
 #   ├─ ensure_ingested()                     src/ingestion/ingestion.py:366      (NOT run here: can rebuild the shared DB)
@@ -21,35 +21,36 @@
 #   │  │  ├─ CategoryFilterPostprocessor     src/retrieval/postprocessors.py:92
 #   │  │  ├─ DistanceThresholdPostprocessor  src/retrieval/postprocessors.py:55
 #   │  │  └─ _node_to_source_hit()           src/retrieval/retrieval.py:829
-#   │  ├─ decompose_question()               src/retrieval/multipart.py:86
-#   │  ├─ is_multipart()                     src/retrieval/multipart.py:126
+#   │  ├─ decompose_question()               src/retrieval/multipart.py:87
+#   │  ├─ is_multipart()                     src/retrieval/multipart.py:127
 #   │  │
 #   │  ├─ MULTI-PART path
-#   │  │  ├─ retrieve_contexts()             src/retrieval/multipart.py:427   (logs each item's context chunks)
+#   │  │  ├─ retrieve_contexts()             src/retrieval/multipart.py:472   (logs each item's context chunks)
 #   │  │  │  ├─ retrieve()  (per sub-question)
-#   │  │  │  └─ focus_hits() -> name_bigrams()   multipart.py:407 / :395
+#   │  │  │  └─ focus_hits() -> name_bigrams()   multipart.py:452 / :440
 #   │  │  ├─ retrieve()  (preface)
-#   │  │  ├─ merge_hits()                    src/retrieval/multipart.py:130
-#   │  │  └─ answer_multipart()              src/retrieval/multipart.py:625
-#   │  │     ├─ generate_answers()           multipart.py:480  -> build_subquestion_prompt() prompts.py:133
+#   │  │  ├─ merge_hits()                    src/retrieval/multipart.py:131
+#   │  │  └─ answer_multipart()              src/retrieval/multipart.py:672
+#   │  │     ├─ generate_answers()           multipart.py:525  -> build_subquestion_prompt() prompts.py:133
 #   │  │     │                               (-> format_context() :18 -> _join_page_chunks() :38), _chat() retrieval.py:875
-#   │  │     │  └─ NOT_ANSWERED + rerank score >= 2.0 -> quote_relevant_context() multipart.py:468
+#   │  │     │  └─ NOT_ANSWERED + rerank score >= 2.0 -> quote_relevant_context() multipart.py:513
 #   │  │     │                               -> build_relevant_quote_prompt() prompts.py:167, _chat()
-#   │  │     ├─ validate_grounding()         multipart.py:513  -> grounded_lines() :321 -> grounded_text() :290
-#   │  │     │                               -> unsupported_facts() :271, support_ratio() :263, unsupported_yes_no() :285
-#   │  │     └─ assemble_answer()            multipart.py:574  (nothing covered -> NOTHING_COVERED_TEXT once)
-#   │  │        ├─ build_titles_prompt() prompts.py:184 -> _chat() -> _parse_titles() multipart.py:368
+#   │  │     ├─ validate_grounding()         multipart.py:558  -> grounded_lines() :366 -> grounded_text() :335
+#   │  │     │                               -> unsupported_facts() :316, support_ratio() :308, unsupported_yes_no() :330
+#   │  │     └─ assemble_answer()            multipart.py:619  (nothing covered -> NOTHING_COVERED_TEXT once)
+#   │  │        ├─ build_titles_prompt() prompts.py:184 -> _chat() -> _parse_titles() multipart.py:413
 #   │  │        ├─ build_general_info_prompt() prompts.py:195 -> _chat() -> grounded_text()
 #   │  │        ├─ build_next_steps_prompt() prompts.py:221 -> _chat() -> grounded_text()
-#   │  │        ├─ situation_facts()  multipart.py:550 -> build_situation_facts_prompt() prompts.py:204,
+#   │  │        ├─ situation_facts()  multipart.py:595 -> build_situation_facts_prompt() prompts.py:204,
 #   │  │        │                     _chat(), grounded_text(), best_source_url()
-#   │  │        ├─ regarding_heading() :360, _fallback_title() :381
-#   │  │        └─ best_source_url()  multipart.py:249 -> document_frequencies() :218, answer_support() :205
+#   │  │        ├─ regarding_heading() :405, _fallback_title() :426
+#   │  │        └─ source_urls()  multipart.py:286 -> best_source_url() :264, answer_sentences() :277,
+#   │  │                          _best_source() :250 -> document_frequencies() :219, answer_support() :206
 #   │  │
 #   │  ├─ SINGLE-QUESTION path
 #   │  │  ├─ build_prompt()                  src/prompts/prompts.py:69
 #   │  │  ├─ _chat()  (NOT_ANSWERED -> quote_relevant_context())
-#   │  │  └─ grounded_lines()                multipart.py:321 -> grounded_text()
+#   │  │  └─ grounded_lines()                multipart.py:366 -> grounded_text()
 #   │  │
 #   │  └─ answer guards                      src/retrieval/retrieval.py
 #   │     _strip_fabricated_amounts() :294, _strip_fabricated_ects_conversion() :347,
@@ -57,9 +58,10 @@
 #   │     _ensure_mandatory_module_list_complete() :463 (single only),
 #   │     _ensure_related_entry_facts_included() :508, _expand_semester_abbreviations() :570,
 #   │     _strip_urls_from_text() :610
-#   ├─ _select_primary_source()              src/api/routes/ask.py:64 -> _score_primary_source_candidate() :32
+#   ├─ _select_primary_source()              src/api/routes/ask.py:72 -> _score_primary_source_candidate() :40
 #   │                                        (no chip for multi-part or NOTHING_COVERED_TEXT answers)
-#   └─ _persist_exchange()                   src/api/routes/ask.py:133             (NOT run here: writes chat history)
+#   ├─ _select_cited_sources()               src/api/routes/ask.py:141 -> multipart.source_urls()
+#   └─ _persist_exchange()                   src/api/routes/ask.py:160             (NOT run here: writes chat history)
 #
 # How to use: start IPython in the project root and paste the cells one by one
 # (or run them with "Run Cell" in VS Code / PyCharm). Change QUESTION in cell 1.
@@ -103,7 +105,7 @@ Questions about my study plan:
 K = settings.default_k          # AskRequest.k default (src/api/schemas.py)
 
 
-# %% [2] ask()  src/api/routes/ask.py:149
+# %% [2] ask()  src/api/routes/ask.py:178
 from src.vectordb.chroma_client import get_collection
 from src.services.gpa_conversion import try_answer_gpa_conversion
 
@@ -159,7 +161,7 @@ hits_check, cats_check = retrieve(collection, QUESTION, K)
 print("\nretrieve() gives the same sources:", [h.source for h in hits_check] == [h.source for h in hits])
 
 
-# %% [5] decompose_question() + is_multipart()  src/retrieval/multipart.py:86 / :126
+# %% [5] decompose_question() + is_multipart()  src/retrieval/multipart.py:87 / :127
 from src.retrieval.multipart import decompose_question, is_multipart
 
 preface, sub_questions = decompose_question(QUESTION)
@@ -170,7 +172,7 @@ for sq in sub_questions:
 print("\nMULTI-PART path (cells 6-12)" if MULTI else "\nSINGLE-QUESTION path (cell 13)")
 
 
-# %% [6] MULTI - retrieve_contexts(), opened  src/retrieval/multipart.py:427
+# %% [6] MULTI - retrieve_contexts(), opened  src/retrieval/multipart.py:472
 assert MULTI, "single question -> go to cell 13"
 from src.retrieval.multipart import focus_hits, name_bigrams
 
@@ -190,7 +192,7 @@ for i, sq in enumerate(sub_questions):
 #                              fallback_hits=general_hits)
 
 
-# %% [7] MULTI - preface retrieval + merge_hits()  answer_question / multipart.py:130
+# %% [7] MULTI - preface retrieval + merge_hits()  answer_question / multipart.py:131
 assert MULTI
 from src.retrieval.multipart import merge_hits
 
@@ -202,7 +204,7 @@ print(f"\nmerged hits (used by the guards and the source chip): {len(hits)}")
 # if not hits: answer_question returns NO_RELEVANT_CONTEXT_ANSWER (= NOTHING_COVERED_TEXT) without calling the model
 
 
-# %% [8] MULTI - generate_answers(), opened  src/retrieval/multipart.py:480
+# %% [8] MULTI - generate_answers(), opened  src/retrieval/multipart.py:525
 # one model call per question part: "Can I still register ...? Are there any deadlines ...?" = 2 parts
 assert MULTI
 from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, build_subquestion_prompt
@@ -229,7 +231,7 @@ for sq in sub_questions:
 # print(prompt.as_text())     # the last prompt, if you want to see it
 
 
-# %% [9] MULTI - validate_grounding(), opened  src/retrieval/multipart.py:513
+# %% [9] MULTI - validate_grounding(), opened  src/retrieval/multipart.py:558
 assert MULTI
 from src.retrieval.multipart import (NOT_COVERED_PART_TEXT, NOT_COVERED_TEXT, MIN_SUPPORT, _LIST_MARKER,
                                      _SENTENCE_BOUNDARY, _repeats, grounded_lines, grounded_text)
@@ -259,7 +261,7 @@ for sq in sub_questions:
     for s_ in sq.dropped:
         print("   dropped:", s_)
 
-# %% [9b] look inside grounded_text() for ONE sub-question  multipart.py:290
+# %% [9b] look inside grounded_text() for ONE sub-question  multipart.py:335
 # the checks it makes per sentence: unsupported_facts() (rule a), support_ratio() (rule b),
 # unsupported_yes_no() (rule d: "Yes"/"No" the context never says)
 assert MULTI
@@ -278,11 +280,11 @@ for sentence in _SENTENCE_BOUNDARY.split(" ".join(sq.raw_answer.split())):
 #  "sources do not cover ..." sentences and stops after max_sentences=3)
 
 
-# %% [10] MULTI - situation_facts(), opened  src/retrieval/multipart.py:550
+# %% [10] MULTI - situation_facts(), opened  src/retrieval/multipart.py:595
 assert MULTI
 import re
 from src.prompts.prompts import build_situation_facts_prompt
-from src.retrieval.multipart import MAX_SITUATION_FACTS, best_source_url
+from src.retrieval.multipart import MAX_SITUATION_FACTS, best_source_url, source_urls
 
 facts = []
 if preface and preface_hits:
@@ -302,7 +304,7 @@ if preface and preface_hits:
 print("situation fact(s):", facts)
 
 
-# %% [11] MULTI - assemble_answer(), opened  src/retrieval/multipart.py:574
+# %% [11] MULTI - assemble_answer(), opened  src/retrieval/multipart.py:619
 assert MULTI
 from src.prompts.prompts import build_general_info_prompt, build_next_steps_prompt, build_titles_prompt
 from src.retrieval.multipart import (
@@ -345,24 +347,31 @@ else:
             current_heading = sq.heading
             parts.append(regarding_heading(sq.heading))
         title = titles.get(sq.label) or _fallback_title(sq.text)
-        sq.source_url = best_source_url(sq.answer, sq.hits) if sq.answer != NOT_COVERED_TEXT else ""
-        source_line = f"\nSource: {sq.source_url}" if sq.source_url else ""
-        parts.append(f"{sq.label}. {title}\n{sq.answer}{source_line}")
+        sq.source_urls = source_urls(sq.answer, sq.hits) if sq.answer != NOT_COVERED_TEXT else []
+        sq.source_url = sq.source_urls[0] if sq.source_urls else ""
+        source_lines = "".join(f"\nSource: {url}" for url in sq.source_urls)
+        parts.append(f"{sq.label}. {title}\n{sq.answer}{source_lines}")
     parts.append("Next steps\n" + (next_steps or NEXT_STEPS_FALLBACK))
     answer = "\n\n".join(parts)
 print("\n================ assembled answer (before the guards)\n" + answer)
 
-# %% [11b] look inside best_source_url() for ONE sub-question  multipart.py:249
+# %% [11b] look inside best_source_url() for ONE sub-question  multipart.py:264
 assert MULTI
-from src.retrieval.multipart import _citable_url, answer_support, document_frequencies
+from src.retrieval.multipart import citable_url, answer_support, document_frequencies
 
 sq = sub_questions[0]                                 # <- choose the sub-question
 freq = document_frequencies([h.text for h in sq.hits])
 for h in sq.hits:
-    url = _citable_url(h)
+    url = citable_url(h)
     score = answer_support(sq.answer, h.text, freq, len(sq.hits)) if url else None
     print(f"{h.source:<45} citable url={url or '-':<60} support={score}")
 print("chosen:", sq.source_url or "(none)")
+# further pages: a sentence whose best-matching page is another one (support >= MIN_SUPPORT)
+from src.retrieval.multipart import MIN_SUPPORT, _best_source, answer_sentences
+for sentence in answer_sentences(sq.answer):
+    support, url = _best_source(sentence, sq.hits, freq)
+    print(f"  {support:.1f} {url or '-':<60} {sentence[:70]!r}")
+print("all links:", sq.source_urls or "(none)", f"(min support {MIN_SUPPORT})")
 
 
 # %% [12] MULTI - answer guards, in answer_question's order  src/retrieval/retrieval.py:911 (multi-part branch)
@@ -425,8 +434,8 @@ final_hits = hits
 print("\n================ FINAL ANSWER\n" + final_answer)
 
 
-# %% [14] back in ask(): the source chip under the answer  src/api/routes/ask.py:64
-from src.api.routes.ask import _score_primary_source_candidate, _select_primary_source
+# %% [14] back in ask(): the source chips under the answer  src/api/routes/ask.py:72 / :141
+from src.api.routes.ask import _score_primary_source_candidate, _select_cited_sources, _select_primary_source
 from src.retrieval.multipart import document_frequencies
 from src.retrieval.retrieval import AnswerResult
 
@@ -441,6 +450,10 @@ for s in result.sources:
 from src.retrieval.multipart import NOTHING_COVERED_TEXT
 primary = None if MULTI or result.answer == NOTHING_COVERED_TEXT else _select_primary_source(result, QUESTION)
 print("\nchip:", primary)
+# every page the answer is drawn from: the chip above first, then each page one answer
+# sentence comes from (multipart.source_urls)
+for i, cited in enumerate(_select_cited_sources(result, primary), 1):
+    print(f"chip {i}:", cited.url)
 # _persist_exchange(...) is skipped: it writes the chat history
 
 
