@@ -207,15 +207,6 @@ def build_titles_prompt(sub_questions: list[tuple[str, str]]) -> ChatPrompt:
     return ChatPrompt(system=system, user=numbered)
 
 
-def build_general_info_prompt(preface: str) -> ChatPrompt:
-    system = (
-        "Restate, in one or two sentences, the situation the user describes in their message, "
-        "addressing them as 'you' (e.g. 'You are an admitted ... student ...'). Only use what the "
-        "message says. Do not answer any question, give no advice and add no facts."
-    )
-    return ChatPrompt(system=system, user=preface)
-
-
 def build_situation_facts_prompt(preface: str, hits: list[SourceHit]) -> ChatPrompt:
     """Facts from the sources about the situation the user describes before their numbered
     questions (e.g. a visa delay, the modules they plan to take) - for 'General information'."""

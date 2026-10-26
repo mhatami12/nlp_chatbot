@@ -26,25 +26,24 @@
 #   │  ├─ is_multipart()                     src/retrieval/multipart.py:127
 #   │  │
 #   │  ├─ MULTI-PART path
-#   │  │  ├─ retrieve_contexts()             src/retrieval/multipart.py:472   (logs each item's context chunks)
+#   │  │  ├─ retrieve_contexts()             src/retrieval/multipart.py:471   (logs each item's context chunks)
 #   │  │  │  ├─ retrieve()  (per sub-question)
-#   │  │  │  └─ focus_hits() -> name_bigrams()   multipart.py:452 / :440
+#   │  │  │  └─ focus_hits() -> name_bigrams()   multipart.py:451 / :439
 #   │  │  ├─ retrieve()  (preface)
 #   │  │  ├─ merge_hits()                    src/retrieval/multipart.py:131
-#   │  │  └─ answer_multipart()              src/retrieval/multipart.py:674
-#   │  │     ├─ generate_answers()           multipart.py:525  -> build_subquestion_prompt() prompts.py:146
+#   │  │  └─ answer_multipart()              src/retrieval/multipart.py:672
+#   │  │     ├─ generate_answers()           multipart.py:524  -> build_subquestion_prompt() prompts.py:146
 #   │  │     │                               (-> format_context() :18 -> _join_page_chunks() :38), _chat() retrieval.py:875
-#   │  │     │  └─ NOT_ANSWERED + rerank score >= 2.0 -> quote_relevant_context() multipart.py:513
+#   │  │     │  └─ NOT_ANSWERED + rerank score >= 2.0 -> quote_relevant_context() multipart.py:512
 #   │  │     │                               -> build_relevant_quote_prompt() prompts.py:181, _chat()
-#   │  │     ├─ validate_grounding()         multipart.py:560  -> grounded_lines() :366 -> grounded_text() :335
+#   │  │     ├─ validate_grounding()         multipart.py:559  -> grounded_lines() :366 -> grounded_text() :335
 #   │  │     │                               -> unsupported_facts() :316, support_ratio() :308, unsupported_yes_no() :330
-#   │  │     └─ assemble_answer()            multipart.py:621  (nothing covered -> NOTHING_COVERED_TEXT once)
-#   │  │        ├─ build_titles_prompt() prompts.py:198 -> _chat() -> _parse_titles() multipart.py:413
-#   │  │        ├─ build_general_info_prompt() prompts.py:209 -> _chat() -> grounded_text()
-#   │  │        ├─ build_next_steps_prompt() prompts.py:235 -> _chat() -> grounded_text()
-#   │  │        ├─ situation_facts()  multipart.py:597 -> build_situation_facts_prompt() prompts.py:218,
+#   │  │     └─ assemble_answer()            multipart.py:620  (nothing covered -> NOTHING_COVERED_TEXT once)
+#   │  │        ├─ build_titles_prompt() prompts.py:198 -> _chat() -> _parse_titles() multipart.py:412
+#   │  │        ├─ build_next_steps_prompt() prompts.py:227 -> _chat() -> grounded_text()
+#   │  │        ├─ situation_facts()  multipart.py:596 -> build_situation_facts_prompt() prompts.py:210,
 #   │  │        │                     _chat(), grounded_text(), best_source_url()
-#   │  │        ├─ regarding_heading() :405, _fallback_title() :426
+#   │  │        ├─ regarding_heading() :404, _fallback_title() :425
 #   │  │        └─ source_urls()  multipart.py:286 -> best_source_url() :264, answer_sentences() :277,
 #   │  │                          _best_source() :250 -> document_frequencies() :219, answer_support() :206
 #   │  │
@@ -177,7 +176,7 @@ for sq in sub_questions:
 print("\nMULTI-PART path (cells 6-12)" if MULTI else "\nSINGLE-QUESTION path (cell 13)")
 
 
-# %% [6] MULTI - retrieve_contexts(), opened  src/retrieval/multipart.py:472
+# %% [6] MULTI - retrieve_contexts(), opened  src/retrieval/multipart.py:471
 assert MULTI, "single question -> go to cell 13"
 from src.retrieval.multipart import focus_hits, name_bigrams
 
@@ -209,7 +208,7 @@ print(f"\nmerged hits (used by the guards and the source chip): {len(hits)}")
 # if not hits: answer_question returns NO_RELEVANT_CONTEXT_ANSWER (= NOTHING_COVERED_TEXT) without calling the model
 
 
-# %% [8] MULTI - generate_answers(), opened  src/retrieval/multipart.py:525
+# %% [8] MULTI - generate_answers(), opened  src/retrieval/multipart.py:524
 # one model call per question part: "Can I still register ...? Are there any deadlines ...?" = 2 parts
 assert MULTI
 from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, build_subquestion_prompt
@@ -236,7 +235,7 @@ for sq in sub_questions:
 # print(prompt.as_text())     # the last prompt, if you want to see it
 
 
-# %% [9] MULTI - validate_grounding(), opened  src/retrieval/multipart.py:560
+# %% [9] MULTI - validate_grounding(), opened  src/retrieval/multipart.py:559
 assert MULTI
 from src.retrieval.multipart import (NOT_COVERED_PART_TEXT, NOT_COVERED_TEXT, MIN_SUPPORT, _LIST_MARKER,
                                      _SENTENCE_BOUNDARY, _repeats, grounded_lines, grounded_text)
@@ -285,7 +284,7 @@ for sentence in _SENTENCE_BOUNDARY.split(" ".join(sq.raw_answer.split())):
 #  "sources do not cover ..." sentences and stops after max_sentences=3)
 
 
-# %% [10] MULTI - situation_facts(), opened  src/retrieval/multipart.py:597
+# %% [10] MULTI - situation_facts(), opened  src/retrieval/multipart.py:596
 assert MULTI
 import re
 from src.prompts.prompts import build_situation_facts_prompt
@@ -309,11 +308,11 @@ if preface and preface_hits:
 print("situation fact(s):", facts)
 
 
-# %% [11] MULTI - assemble_answer(), opened  src/retrieval/multipart.py:621
+# %% [11] MULTI - assemble_answer(), opened  src/retrieval/multipart.py:620
 assert MULTI
-from src.prompts.prompts import build_general_info_prompt, build_next_steps_prompt, build_titles_prompt
+from src.prompts.prompts import build_next_steps_prompt, build_titles_prompt
 from src.retrieval.multipart import (
-    GENERAL_INFO_FALLBACK, NEXT_STEPS_FALLBACK, NOTHING_COVERED_TEXT, _fallback_title, _parse_titles,
+    NEXT_STEPS_FALLBACK, NOTHING_COVERED_TEXT, _fallback_title, _parse_titles,
     regarding_heading)
 
 if all(sq.answer == NOT_COVERED_TEXT for sq in sub_questions):
@@ -328,12 +327,6 @@ else:
     titles = _parse_titles(titles_reply, labels)
     print("titles reply:", titles_reply, "\nparsed titles:", titles)
 
-    general = ""
-    if preface:
-        general_reply = _chat(build_general_info_prompt(preface))
-        general = grounded_text(general_reply, preface, max_sentences=2)
-        print("\ngeneral info reply:", general_reply, "\n -> grounded against the user's own text:", general)
-
     covered = "\n".join(sq.answer for sq in sub_questions if sq.answer != NOT_COVERED_TEXT)
     next_steps = ""
     if covered:
@@ -342,10 +335,12 @@ else:
             next_steps = grounded_text(steps_reply, covered, max_sentences=2)
         print("\nnext steps reply:", steps_reply, "\n -> grounded against the answers:", next_steps)
 
-    general_lines = [general or GENERAL_INFO_FALLBACK]
-    for fact, url in facts:                               # = situation_facts(preface, preface_hits, chat)
-        general_lines.append(f"- {fact}" + (f"\nSource: {url}" if url else ""))
-    parts = ["General information\n" + "\n".join(general_lines)]
+    # General information: only the facts from the sources about the situation (cell 10);
+    # none -> no General information section
+    parts = []
+    if facts:                                             # = situation_facts(preface, preface_hits, chat)
+        parts.append("General information\n" + "\n".join(
+            fact + (f"\nSource: {url}" if url else "") for fact, url in facts))
     current_heading = None
     for sq in sub_questions:
         if sq.heading and sq.heading != current_heading:
