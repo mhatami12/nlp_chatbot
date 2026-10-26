@@ -89,6 +89,20 @@ class Settings(BaseSettings):
     # observed with Qwen2.5-7B, more pronounced there than on the 3B model.
     repetition_penalty: float = 1.05
     generation_timeout_s: float = 90.0
+    # Where the answers are generated:
+    #   "local": the model hf_model_repo is loaded in this process (transformers, on `device`)
+    #   "vllm":  the model runs on a separate vLLM server and is called over its
+    #            OpenAI-compatible API (POST <llm_api_base>/chat/completions); nothing is
+    #            loaded here. Embeddings and the reranker stay local in both modes.
+    # Set the vllm values in .env, never in this file (the API key must not reach git):
+    #   CHATBOT_LLM_BACKEND=vllm
+    #   CHATBOT_LLM_API_BASE=http://<host>:<port>/v1
+    #   CHATBOT_LLM_API_KEY=<key>
+    #   CHATBOT_LLM_API_MODEL=<model id, as GET <llm_api_base>/models lists it>
+    llm_backend: str = "local"
+    llm_api_base: str = ""
+    llm_api_key: str = ""
+    llm_api_model: str = ""
     log_dir: Path = BASE_DIR / "logs"
     log_level: str = "INFO"
     log_backup_days: int = 14
