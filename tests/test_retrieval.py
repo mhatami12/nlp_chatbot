@@ -196,7 +196,7 @@ def test_answer_multipart_builds_the_layout_and_never_answers_without_context():
         if "short title" in prompt.system:
             return "1: Online participation\n2: Exam registration\n3: Applied Linguistics"
         if "Restate" in prompt.system:
-            return "You are an admitted MSc student."
+            raise AssertionError("the user's situation is no longer restated")
         if "action-oriented" in prompt.system:
             # second sentence names an office the answers never mention -> dropped
             return ("Arrive within about three weeks after the start of the lecture period. "
@@ -208,8 +208,8 @@ def test_answer_multipart_builds_the_layout_and_never_answers_without_context():
                 "and its associated courses.")
 
     answer = answer_multipart("I am an admitted MSc student.", subs, fake_chat)
+    # no fact about the situation in the sources -> no General information section
     assert answer == (
-        "General information\nYou are an admitted MSc student.\n\n"
         "Regarding your late arrival\n\n"
         "1. Online participation\nIf you arrive within a reasonable timeframe (generally up to about three "
         "weeks after the start of the lecture period), the programme can manually register you for the core "
@@ -230,7 +230,7 @@ def test_answer_multipart_respects_not_answered_reply():
         if "short title" in prompt.system:
             return "garbage"
         if "Restate" in prompt.system:
-            return "You are an admitted MSc student."
+            raise AssertionError("the user's situation is no longer restated")
         return SUBQUESTION_NOT_ANSWERED
 
     answer = answer_multipart("I am an admitted MSc student.", subs, fake_chat)
@@ -272,7 +272,7 @@ def test_run_multipart_pipeline_runs_all_stages_with_separate_contexts():
         if "short title" in prompt.system:
             return "1: Online participation\n2: Exam registration\n3: Applied Linguistics"
         if "Restate" in prompt.system:
-            return "You are an admitted MSc student."
+            raise AssertionError("the user's situation is no longer restated")
         if "action-oriented" in prompt.system:
             return "NONE"
         seen_contexts.append((prompt.user, prompt.system.split("Context:\n", 1)[1]))
@@ -290,9 +290,8 @@ def test_run_multipart_pipeline_runs_all_stages_with_separate_contexts():
     # stage 4: the invented semester was dropped
     assert subs[2].dropped == ["Applied Linguistics is usually offered in the second semester."]
     assert [s.answer for s in subs] == [NOT_COVERED_TEXT, "No. Subsequent registration is not possible.", NOT_COVERED_TEXT]
-    # stage 5: fixed layout
-    assert answer.split("\n\n")[0] == "General information\nYou are an admitted MSc student."
-    assert "Regarding your late arrival\n\n1. Online participation\n" in answer
+    # stage 5: fixed layout (no General information: nothing about the situation in the sources)
+    assert answer.startswith("Regarding your late arrival\n\n1. Online participation\n")
     assert answer.endswith("Next steps\nFor anything not covered above, please contact the responsible "
                            "office or your programme coordinator directly.")
 
@@ -394,7 +393,7 @@ def test_each_answered_item_ends_with_its_own_source():
         if "short title" in prompt.system:
             return "1: Online participation\n2: Exam registration\n3: Applied Linguistics"
         if "Restate" in prompt.system:
-            return "You are an admitted MSc student."
+            raise AssertionError("the user's situation is no longer restated")
         if "action-oriented" in prompt.system:
             return "NONE"
         if "register" in prompt.user:
@@ -442,7 +441,7 @@ def test_general_information_adds_grounded_facts_about_the_situation():
         if "short title" in prompt.system:
             return "1: Online\n2: Exams\n3: Applied Linguistics"
         if "Restate" in prompt.system:
-            return "You are an admitted MSc student."
+            raise AssertionError("the user's situation is no longer restated")
         if "give the ONE fact" in prompt.system:
             return ("The university does not issue late-arrival letters for visa purposes.\n"
                     "You can follow all lectures online from home.")          # invented -> dropped
@@ -454,8 +453,9 @@ def test_general_information_adds_grounded_facts_about_the_situation():
 
     answer = answer_multipart("I am an admitted MSc student with a visa delay.", subs, fake_chat, [letters])
     general = answer.split("\n\n")[0]
-    assert general == ("General information\nYou are an admitted MSc student.\n"
-                       "- The university does not issue late-arrival letters for visa purposes.\n"
+    # only the fact from the sources, not a restatement of the student's own message
+    assert general == ("General information\n"
+                       "The university does not issue late-arrival letters for visa purposes.\n"
                        "Source: https://x.de/faq")
 
 
@@ -780,7 +780,7 @@ def test_multipart_item_lists_every_source_line():
         if "short title" in prompt.system:
             return "1: Application\n2: Interview"
         if "Restate" in prompt.system:
-            return "You want to apply."
+            raise AssertionError("the user's situation is no longer restated")
         if "action-oriented" in prompt.system:
             return "NONE"
         if "interview" in prompt.user.lower():

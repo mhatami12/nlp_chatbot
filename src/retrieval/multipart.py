@@ -8,8 +8,9 @@
       -> 4. validate_grounding()       every sentence of answer_i is checked against
                                        context_i; unsupported sentences are dropped, and
                                        an empty result becomes NOT_COVERED_TEXT
-      -> 5. assemble_answer()          deterministic layout: General information /
-                                       Regarding ... / numbered items / Next steps
+      -> 5. assemble_answer()          deterministic layout: General information (only
+                                       when the sources state a fact about the user's
+                                       situation) / Regarding ... / numbered items / Next steps
 
 Why: with ONE retrieval pass and ONE generation for the whole message, most
 sub-questions had no relevant context and the model answered them anyway - with
@@ -29,7 +30,6 @@ from src.api.schemas import SourceHit
 from src.prompts.prompts import (
     SUBQUESTION_NOT_ANSWERED,
     ChatPrompt,
-    build_general_info_prompt,
     build_next_steps_prompt,
     build_relevant_quote_prompt,
     build_situation_facts_prompt,
@@ -397,7 +397,6 @@ def grounded_lines(text: str, support: str, dropped: list[str] | None = None) ->
 
 
 # --- assembling the multi-part answer ------------------------------------------------------
-GENERAL_INFO_FALLBACK = "Each of your questions is answered separately below, based only on the University of Trier sources."
 NEXT_STEPS_FALLBACK = "For anything not covered above, please contact the responsible office or your programme coordinator directly."
 _HEADING_PREFIX = re.compile(r"^(?:my\s+)?questions?\s+(?:about|regarding|on|concerning)\s+(?:my\s+)?", re.IGNORECASE)
 
@@ -624,9 +623,11 @@ def assemble_answer(
     chat: Callable[[ChatPrompt], str],
     preface_hits: list[SourceHit] = (),
 ) -> str:
-    """Fixed layout, built in code. The three small generated parts are validated too:
-    titles (2-8 words, else the sub-question itself), General information (only what
-    the user's own message says) and Next steps (only what the validated answers say).
+    """Fixed layout, built in code. The small generated parts are validated too: titles
+    (2-8 words, else the sub-question itself), General information (a fact from the sources
+    about the user's situation, see situation_facts) and Next steps (only what the validated
+    answers say). General information is left out when the sources state no such fact: a
+    restatement of the user's own message told them nothing new (removed 2026-10-27).
     If NO item is covered, the reply is NOTHING_COVERED_TEXT alone (said once)."""
     if all(sq.answer == NOT_COVERED_TEXT for sq in sub_questions):
         # nothing answered at all: one message, no layout, no extra model calls
@@ -638,10 +639,6 @@ def assemble_answer(
     labels = [sq.label for sq in sub_questions]
     titles = _parse_titles(chat(build_titles_prompt([(sq.label, sq.text) for sq in sub_questions])), labels)
 
-    general = ""
-    if preface:
-        general = grounded_text(chat(build_general_info_prompt(preface)), preface, max_sentences=2)
-
     covered = "\n".join(sq.answer for sq in sub_questions if sq.answer != NOT_COVERED_TEXT)
     next_steps = ""
     if covered:
@@ -649,10 +646,11 @@ def assemble_answer(
         if reply.upper() != "NONE":
             next_steps = grounded_text(reply, covered, max_sentences=2)
 
-    general_lines = [general or GENERAL_INFO_FALLBACK]
-    for fact, url in situation_facts(preface, list(preface_hits), chat):
-        general_lines.append(f"- {fact}" + (f"\nSource: {url}" if url else ""))
-    parts = ["General information\n" + "\n".join(general_lines)]
+    parts = []
+    facts = situation_facts(preface, list(preface_hits), chat)
+    if facts:
+        parts.append("General information\n" + "\n".join(
+            fact + (f"\nSource: {url}" if url else "") for fact, url in facts))
     current_heading = None
     for sq in sub_questions:
         if sq.heading and sq.heading != current_heading:
