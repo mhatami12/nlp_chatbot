@@ -887,9 +887,21 @@ def _log_stop_reason(response) -> None:
     (stopping_ids, e.g. Qwen2.5's <|im_end|> 151645 / <|endoftext|> 151643), or it hit
     max_new_tokens and the answer may be cut off. The end token is removed from the
     answer text (skip_special_tokens), so it is read from the raw generated ids
-    (HuggingFaceLLM puts them in response.raw["model_output"]). Logging only."""
+    (HuggingFaceLLM puts them in response.raw["model_output"]). With the vLLM backend the
+    server reports it itself: finish_reason "stop" (end token) or "length" (max_tokens
+    reached), in response.raw = the JSON reply. Logging only."""
     try:
         raw = response.raw if isinstance(response.raw, dict) else {}
+        if "choices" in raw:  # vLLM (OpenAI-compatible) reply
+            finish_reason = raw["choices"][0].get("finish_reason")
+            n_tokens = (raw.get("usage") or {}).get("completion_tokens", "?")
+            if finish_reason == "length":
+                logger.warning("LLM stopped WITHOUT an end token (vLLM finish_reason=length, %s answer "
+                               "tokens): max_new_tokens=%d reached, the answer may be cut off",
+                               n_tokens, settings.max_new_tokens)
+            else:
+                logger.info("LLM stopped: vLLM finish_reason=%s (%s answer tokens)", finish_reason, n_tokens)
+            return
         output = raw.get("model_output")
         if output is None:
             return
