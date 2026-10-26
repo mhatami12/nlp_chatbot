@@ -33,6 +33,8 @@ class AskResponse(BaseModel):
     source: PrimarySource | None = None
     # every page the answer is drawn from, primary_source first (empty when there is none)
     cited_sources: list[PrimarySource] = Field(default_factory=list)
+    # file names of the PDFs attached to the question (POST /api/ask/attachment)
+    attachments_used: list[str] = Field(default_factory=list)
     categories_used: list[str] = Field(default_factory=list, description="Categories used for retrieval")
 
 

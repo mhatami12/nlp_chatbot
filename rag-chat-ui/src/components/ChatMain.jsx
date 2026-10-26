@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Menu } from 'lucide-react';
+import { Menu, Paperclip, X } from 'lucide-react';
 import MessageText from './MessageText';
 
 function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) {
@@ -7,6 +7,9 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
   const [status, setStatus] = useState('idle'); // idle | loading | result | error
   const [error, setError] = useState('');
   const [chips, setChips] = useState(t.chips);
+  // PDFs attached to the next question (sent to /api/ask/attachment instead of /api/ask)
+  const [attachments, setAttachments] = useState([]);
+  const fileInputRef = useRef(null);
   const threadRef = useRef(null);
   const bottomRef = useRef(null);
   // Whether the thread is scrolled at (or near) the bottom - auto-scroll
@@ -107,8 +110,12 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
     // the bottom even if the user had scrolled up, so the loading state and
     // incoming answer are immediately visible.
     isPinnedToBottomRef.current = true;
-    setMessages((prev) => [...prev, { role: 'user', text: question }]);
+    const files = attachments;
+    // the file names are shown under the question, the same way the history shows them
+    const userText = [question, ...files.map((f) => `\u{1F4CE} ${f.name}`)].join('\n');
+    setMessages((prev) => [...prev, { role: 'user', text: userText }]);
     setQuery('');
+    setAttachments([]);
     setError('');
     setStatus('loading');
 
@@ -117,16 +124,33 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
     askAbortRef.current = controller;
 
     try {
-      const res = await fetch('/api/ask', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ query: question }),
-        signal: controller.signal,
-      });
+      let res;
+      if (files.length > 0) {
+        // multipart/form-data: the browser sets the Content-Type (with the boundary) itself
+        const form = new FormData();
+        form.append('query', question);
+        files.forEach((f) => form.append('files', f));
+        res = await fetch('/api/ask/attachment', {
+          method: 'POST',
+          credentials: 'include',
+          body: form,
+          signal: controller.signal,
+        });
+      } else {
+        res = await fetch('/api/ask', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ query: question }),
+          signal: controller.signal,
+        });
+      }
 
       if (!res.ok) {
-        throw new Error(`Request failed with status ${res.status}`);
+        // 400 from /api/ask/attachment explains what is wrong with the file
+        const body = await res.json().catch(() => null);
+        const reason = files.length > 0 && res.status === 400 && typeof body?.detail === 'string' ? body.detail : null;
+        throw new Error(reason || `Request failed with status ${res.status}`, { cause: reason });
       }
 
       const data = await res.json();
@@ -146,9 +170,27 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
     } catch (err) {
       if (err.name === 'AbortError') return; // cancelled by a session switch or a newer question
       if (activeSessionIdRef.current !== sessionAtSubmit) return;
-      setError(t.errorMessage);
+      setError(err.cause || t.errorMessage);
       setStatus('error');
     }
+  };
+
+  // Files picked one after another add up (the same file twice counts once), at most
+  // t.maxAttachments; the input is reset so the same file can be picked again after removing it.
+  const handleFileChange = (e) => {
+    const picked = Array.from(e.target.files || []);
+    e.target.value = '';
+    const isNew = (f) => !attachments.some((a) => a.name === f.name && a.size === f.size);
+    const next = [...attachments, ...picked.filter(isNew)];
+    if (next.length > t.maxAttachments) {
+      setError(t.tooManyAttachments);
+      setStatus('error');
+    }
+    setAttachments(next.slice(0, t.maxAttachments));
+  };
+
+  const removeAttachment = (index) => {
+    setAttachments((prev) => prev.filter((_, i) => i !== index));
   };
 
   const handleSubmit = (e) => {
@@ -213,7 +255,24 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
       )}
 
       <form className="search-bar" onSubmit={handleSubmit}>
-        <span className="search-plus-icon" style={{ color: 'var(--muted)', fontSize: '18px' }}>+</span>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="application/pdf,.pdf"
+          multiple
+          onChange={handleFileChange}
+          hidden
+        />
+        <button
+          type="button"
+          className="attach-btn"
+          onClick={() => fileInputRef.current?.click()}
+          aria-label={t.attachPdf}
+          title={t.attachPdf}
+          disabled={isLoading}
+        >
+          <Paperclip size={18} />
+        </button>
         <input
           type="text"
           placeholder={t.inputPlaceholder}
@@ -240,6 +299,24 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
         </button>
       </form>
 
+      {attachments.length > 0 && (
+        <div className="attachment-pills">
+          {attachments.map((file, i) => (
+            <div key={`${file.name}-${file.size}`} className="attachment-pill">
+              <Paperclip size={14} aria-hidden="true" />
+              <span className="attachment-name" title={file.name}>{file.name}</span>
+              <button
+                type="button"
+                onClick={() => removeAttachment(i)}
+                aria-label={t.removeAttachment}
+                disabled={isLoading}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {status === 'error' && <div className="inline-error">{error}</div>}
 
       {isEmpty && (

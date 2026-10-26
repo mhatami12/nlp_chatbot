@@ -8,7 +8,8 @@
 #
 # Call hierarchy (file:line as of 2026-10-13; in IPython,  fn??  shows the current source):
 #
-#   ask()                                    src/api/routes/ask.py:178
+#   ask()                                    src/api/routes/ask.py:243 -> _answer() :178
+#     (ask_with_attachment() :254: the same, plus the PDF text -> answer_question(attachment_text=...))
 #   ├─ get_collection()                      src/vectordb/chroma_client.py:60
 #   ├─ try_answer_gpa_conversion()           src/services/gpa_conversion.py:122
 #   ├─ ensure_ingested()                     src/ingestion/ingestion.py:366      (NOT run here: can rebuild the shared DB)
@@ -30,25 +31,25 @@
 #   │  │  │  └─ focus_hits() -> name_bigrams()   multipart.py:452 / :440
 #   │  │  ├─ retrieve()  (preface)
 #   │  │  ├─ merge_hits()                    src/retrieval/multipart.py:131
-#   │  │  └─ answer_multipart()              src/retrieval/multipart.py:672
-#   │  │     ├─ generate_answers()           multipart.py:525  -> build_subquestion_prompt() prompts.py:133
+#   │  │  └─ answer_multipart()              src/retrieval/multipart.py:674
+#   │  │     ├─ generate_answers()           multipart.py:525  -> build_subquestion_prompt() prompts.py:146
 #   │  │     │                               (-> format_context() :18 -> _join_page_chunks() :38), _chat() retrieval.py:875
 #   │  │     │  └─ NOT_ANSWERED + rerank score >= 2.0 -> quote_relevant_context() multipart.py:513
-#   │  │     │                               -> build_relevant_quote_prompt() prompts.py:167, _chat()
-#   │  │     ├─ validate_grounding()         multipart.py:558  -> grounded_lines() :366 -> grounded_text() :335
+#   │  │     │                               -> build_relevant_quote_prompt() prompts.py:181, _chat()
+#   │  │     ├─ validate_grounding()         multipart.py:560  -> grounded_lines() :366 -> grounded_text() :335
 #   │  │     │                               -> unsupported_facts() :316, support_ratio() :308, unsupported_yes_no() :330
-#   │  │     └─ assemble_answer()            multipart.py:619  (nothing covered -> NOTHING_COVERED_TEXT once)
-#   │  │        ├─ build_titles_prompt() prompts.py:184 -> _chat() -> _parse_titles() multipart.py:413
-#   │  │        ├─ build_general_info_prompt() prompts.py:195 -> _chat() -> grounded_text()
-#   │  │        ├─ build_next_steps_prompt() prompts.py:221 -> _chat() -> grounded_text()
-#   │  │        ├─ situation_facts()  multipart.py:595 -> build_situation_facts_prompt() prompts.py:204,
+#   │  │     └─ assemble_answer()            multipart.py:621  (nothing covered -> NOTHING_COVERED_TEXT once)
+#   │  │        ├─ build_titles_prompt() prompts.py:198 -> _chat() -> _parse_titles() multipart.py:413
+#   │  │        ├─ build_general_info_prompt() prompts.py:209 -> _chat() -> grounded_text()
+#   │  │        ├─ build_next_steps_prompt() prompts.py:235 -> _chat() -> grounded_text()
+#   │  │        ├─ situation_facts()  multipart.py:597 -> build_situation_facts_prompt() prompts.py:218,
 #   │  │        │                     _chat(), grounded_text(), best_source_url()
 #   │  │        ├─ regarding_heading() :405, _fallback_title() :426
 #   │  │        └─ source_urls()  multipart.py:286 -> best_source_url() :264, answer_sentences() :277,
 #   │  │                          _best_source() :250 -> document_frequencies() :219, answer_support() :206
 #   │  │
 #   │  ├─ SINGLE-QUESTION path
-#   │  │  ├─ build_prompt()                  src/prompts/prompts.py:69
+#   │  │  ├─ build_prompt()                  src/prompts/prompts.py:82
 #   │  │  ├─ _chat()  (NOT_ANSWERED -> quote_relevant_context())
 #   │  │  └─ grounded_lines()                multipart.py:366 -> grounded_text()
 #   │  │
@@ -58,10 +59,10 @@
 #   │     _ensure_mandatory_module_list_complete() :463 (single only),
 #   │     _ensure_related_entry_facts_included() :508, _expand_semester_abbreviations() :570,
 #   │     _strip_urls_from_text() :610
-#   ├─ _select_primary_source()              src/api/routes/ask.py:72 -> _score_primary_source_candidate() :40
+#   ├─ _select_primary_source()              src/api/routes/ask.py:73 -> _score_primary_source_candidate() :41
 #   │                                        (no chip for multi-part or NOTHING_COVERED_TEXT answers)
-#   ├─ _select_cited_sources()               src/api/routes/ask.py:141 -> multipart.source_urls()
-#   └─ _persist_exchange()                   src/api/routes/ask.py:160             (NOT run here: writes chat history)
+#   ├─ _select_cited_sources()               src/api/routes/ask.py:142 -> multipart.source_urls()
+#   └─ _persist_exchange()                   src/api/routes/ask.py:161             (NOT run here: writes chat history)
 #
 # How to use: start IPython in the project root and paste the cells one by one
 # (or run them with "Run Cell" in VS Code / PyCharm). Change QUESTION in cell 1.
@@ -103,9 +104,13 @@ Questions about my late arrival:
 Questions about my study plan:
 3. In which semester is Applied Linguistics usually offered?"""
 K = settings.default_k          # AskRequest.k default (src/api/schemas.py)
+# text of an attached PDF, as POST /api/ask/attachment passes it (None = no attachment):
+# from src.services.attachments import validate_and_extract_pdf
+# ATTACHMENT_TEXT = validate_and_extract_pdf("x.pdf", "application/pdf", open("x.pdf", "rb").read())
+ATTACHMENT_TEXT = None
 
 
-# %% [2] ask()  src/api/routes/ask.py:178
+# %% [2] ask() -> _answer()  src/api/routes/ask.py:243 / :178
 from src.vectordb.chroma_client import get_collection
 from src.services.gpa_conversion import try_answer_gpa_conversion
 
@@ -218,7 +223,7 @@ for sq in sub_questions:
         print(f"Q{sq.label}: no context, no model call")
         continue
     for part in question_parts(sq.text):
-        prompt = build_subquestion_prompt(sq.text, sq.hits, part)
+        prompt = build_subquestion_prompt(sq.text, sq.hits, part, ATTACHMENT_TEXT)
         reply = _chat(prompt).strip()
         print(f"Q{sq.label} part: {part}\n   -> {reply}")
         if SUBQUESTION_NOT_ANSWERED in reply:
@@ -231,7 +236,7 @@ for sq in sub_questions:
 # print(prompt.as_text())     # the last prompt, if you want to see it
 
 
-# %% [9] MULTI - validate_grounding(), opened  src/retrieval/multipart.py:558
+# %% [9] MULTI - validate_grounding(), opened  src/retrieval/multipart.py:560
 assert MULTI
 from src.retrieval.multipart import (NOT_COVERED_PART_TEXT, NOT_COVERED_TEXT, MIN_SUPPORT, _LIST_MARKER,
                                      _SENTENCE_BOUNDARY, _repeats, grounded_lines, grounded_text)
@@ -280,7 +285,7 @@ for sentence in _SENTENCE_BOUNDARY.split(" ".join(sq.raw_answer.split())):
 #  "sources do not cover ..." sentences and stops after max_sentences=3)
 
 
-# %% [10] MULTI - situation_facts(), opened  src/retrieval/multipart.py:595
+# %% [10] MULTI - situation_facts(), opened  src/retrieval/multipart.py:597
 assert MULTI
 import re
 from src.prompts.prompts import build_situation_facts_prompt
@@ -304,7 +309,7 @@ if preface and preface_hits:
 print("situation fact(s):", facts)
 
 
-# %% [11] MULTI - assemble_answer(), opened  src/retrieval/multipart.py:619
+# %% [11] MULTI - assemble_answer(), opened  src/retrieval/multipart.py:621
 assert MULTI
 from src.prompts.prompts import build_general_info_prompt, build_next_steps_prompt, build_titles_prompt
 from src.retrieval.multipart import (
@@ -405,7 +410,7 @@ from src.retrieval.retrieval import (
     _strip_urls_from_text,
     _strip_fabricated_amounts, _strip_fabricated_ects_conversion, _strip_false_acknowledgment_of_user_details)
 
-chat_prompt = build_prompt(QUESTION, hits)
+chat_prompt = build_prompt(QUESTION, hits, ATTACHMENT_TEXT)
 raw_answer = _chat(chat_prompt)
 print("model:", raw_answer)
 if SUBQUESTION_NOT_ANSWERED in raw_answer:
@@ -434,7 +439,7 @@ final_hits = hits
 print("\n================ FINAL ANSWER\n" + final_answer)
 
 
-# %% [14] back in ask(): the source chips under the answer  src/api/routes/ask.py:72 / :141
+# %% [14] back in ask(): the source chips under the answer  src/api/routes/ask.py:73 / :142
 from src.api.routes.ask import _score_primary_source_candidate, _select_cited_sources, _select_primary_source
 from src.retrieval.multipart import document_frequencies
 from src.retrieval.retrieval import AnswerResult
@@ -460,7 +465,7 @@ for i, cited in enumerate(_select_cited_sources(result, primary), 1):
 # %% [15] check: the real answer_question() must give the same answer (do_sample=False)
 from src.retrieval.retrieval import answer_question
 
-real = answer_question(collection, QUESTION, K)
+real = answer_question(collection, QUESTION, K, attachment_text=ATTACHMENT_TEXT)
 print("same answer as the walkthrough:", real.answer == final_answer)
 if real.answer != final_answer:
     print("\n--- real answer_question():\n" + real.answer)

@@ -234,3 +234,65 @@ def test_ask_single_page_answer_has_one_cited_source():
          patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
         body = client.post("/api/ask", json={"query": "What is the answer?"}).json()
     assert [s["url"] for s in body["cited_sources"]] == ["https://example.com/a"]
+
+
+from tests.test_attachments import make_pdf  # noqa: E402
+
+
+def test_ask_attachment_passes_the_pdf_text_to_answer_question():
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
+         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()) as mock_answer:
+        response = client.post(
+            "/api/ask/attachment",
+            data={"query": "Can I apply with this degree?"},
+            files=[("files", ("transcript.pdf", make_pdf("Bachelor of Arts, final grade 1.7"), "application/pdf")),
+                   ("files", ("cv.pdf", make_pdf("Two years as a translator"), "application/pdf"))],
+        )
+
+    assert response.status_code == 200
+    assert response.json()["attachments_used"] == ["transcript.pdf", "cv.pdf"]
+    text = mock_answer.call_args.kwargs["attachment_text"]
+    assert "[transcript.pdf]" in text and "final grade 1.7" in text
+    assert "[cv.pdf]" in text and "Two years as a translator" in text
+    # the history keeps the file names under the question, never the files' content
+    user_message = client.get("/api/history").json()["messages"][-2]
+    assert user_message["content"] == (
+        "Can I apply with this degree?\n\U0001F4CE transcript.pdf\n\U0001F4CE cv.pdf")
+
+
+def test_ask_attachment_rejects_a_non_pdf_with_the_reason():
+    client = TestClient(app)
+    with patch("src.api.routes.ask.answer_question") as mock_answer:
+        response = client.post(
+            "/api/ask/attachment",
+            data={"query": "Can I apply?"},
+            files=[("files", ("photo.png", b"\x89PNG", "image/png"))],
+        )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "photo.png: Only PDF attachments are supported."
+    mock_answer.assert_not_called()
+
+
+def test_ask_attachment_rejects_more_files_than_allowed():
+    client = TestClient(app)
+    pdf = make_pdf("text")
+    with patch("src.api.routes.ask.answer_question") as mock_answer:
+        response = client.post(
+            "/api/ask/attachment",
+            data={"query": "Can I apply?"},
+            files=[("files", (f"f{i}.pdf", pdf, "application/pdf")) for i in range(4)],
+        )
+    assert response.status_code == 400
+    assert "up to 3" in response.json()["detail"]
+    mock_answer.assert_not_called()
+
+
+def test_ask_without_attachment_has_no_attachments_used():
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
+         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
+        body = client.post("/api/ask", json={"query": "What is the answer?"}).json()
+    assert body["attachments_used"] == []

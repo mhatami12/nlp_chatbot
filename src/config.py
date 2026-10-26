@@ -56,6 +56,13 @@ class Settings(BaseSettings):
     # general, whole-question context only).
     multipart_k_per_subquestion: int = 3
     multipart_max_subquestions: int = 10
+    # PDFs attached to a question (POST /api/ask/attachment): how many files, the largest
+    # accepted file, and how much of each file's extracted text is added to the prompt. The
+    # files and their text are used for that one request only - never stored in ChromaDB or
+    # in the chat history.
+    max_attachments: int = 3
+    max_attachment_size_bytes: int = 10 * 1024 * 1024
+    attachment_max_chars: int = 2000
     # Qwen2.5-3B (about 6 GB in bf16, the whole app about 9 GB) fits on one 11 GB RTX 2080 Ti.
     # Chosen 2026-10-20 after comparing it with Phi-3-mini and Phi-4-mini on one 2080 Ti: it
     # quoted the sources almost word for word, while both Phi models paraphrased and dropped

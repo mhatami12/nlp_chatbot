@@ -522,17 +522,19 @@ def quote_relevant_context(question: str, hits: list[SourceHit], chat: Callable[
     return "" if SUBQUESTION_NOT_ANSWERED in reply else reply
 
 
-def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str]) -> None:
+def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str],
+                     attachment_text: str | None = None) -> None:
     """context_i -> answer_i, one model call per question part (see question_parts).
     No context -> no call at all. NOT_ANSWERED with a clearly relevant context -> one more
-    call that quotes the relevant sentences (quote_relevant_context)."""
+    call that quotes the relevant sentences (quote_relevant_context). attachment_text: a PDF
+    the user attached, shown with every question part (see prompts.with_attachment)."""
     for sq in sub_questions:
         sq.part_answers = []
         if not sq.hits:
             sq.raw_answer = ""
             continue
         for part in question_parts(sq.text):
-            reply = chat(build_subquestion_prompt(sq.text, sq.hits, part)).strip()
+            reply = chat(build_subquestion_prompt(sq.text, sq.hits, part, attachment_text)).strip()
             if SUBQUESTION_NOT_ANSWERED in reply:
                 reply = quote_relevant_context(part, sq.hits, chat)
             sq.part_answers.append((part, reply))
@@ -674,10 +676,12 @@ def answer_multipart(
     sub_questions: list[SubQuestion],
     chat: Callable[[ChatPrompt], str],
     preface_hits: list[SourceHit] = (),
+    attachment_text: str | None = None,
 ) -> str:
     """Stages 3-5 for sub-questions whose contexts are already retrieved. preface_hits:
-    chunks retrieved for the situation described before the questions."""
-    generate_answers(sub_questions, chat)
+    chunks retrieved for the situation described before the questions. attachment_text: a
+    PDF the user attached (see generate_answers)."""
+    generate_answers(sub_questions, chat, attachment_text)
     validate_grounding(sub_questions)
     return assemble_answer(preface, sub_questions, chat, preface_hits)
 
