@@ -76,7 +76,7 @@ from src.llm.model_provider import _resolve_device, configure_llamaindex_llm
 
 device = _resolve_device(settings.device)
 configure_llamaindex_embed_model(device)
-configure_llamaindex_llm(device)
+configure_llamaindex_llm()
 print("device:", device, "| collection:", settings.collection_name, "| default_k:", settings.default_k,
       "| max_retrieval_distance:", settings.max_retrieval_distance)
 

@@ -26,11 +26,11 @@ There is no separate ingestion endpoint. Every `POST /ask` call first calls
 2. Otherwise crawls the configured seed URLs, chunks and embeds the results, and upserts them
    into Chroma before the question is answered.
 
-- **Vector store**: ChromaDB `PersistentClient`, stored on disk in `chroma_db/` (Chroma's built-in
-  embedding function is used, no separate embedding model to manage).
-- **LLM**: a Hugging Face `AutoModelForCausalLM` instruct model (Qwen2.5 family), loaded in-process
-  via `src/llm/model_provider.py`. No external server or network call is required at inference
-  time — the model runs locally on CPU/GPU/MPS, chosen automatically at startup.
+- **Vector store**: the shared ChromaDB server (`chromadb.HttpClient`, `CHATBOT_CHROMA_HOST` /
+  `_PORT` / `_SSL`, required). There is no local store.
+- **LLM**: a Qwen2.5 instruct model on the vLLM server, called over its OpenAI-compatible API
+  (`src/llm/model_provider.py`, `CHATBOT_LLM_API_BASE` / `_KEY` / `_MODEL`, required). No model
+  is generated with locally; only the embedding model and the reranker run in the app, on CPU.
 - **Web framework**: FastAPI, served by Uvicorn.
 - **UI**: a server-rendered page (`GET /`, Jinja2 template in `app/templates/index.html`) that
   calls the `/ask` JSON endpoint from the browser — no separate frontend build/framework, and no
@@ -83,8 +83,8 @@ curl -X POST http://127.0.0.1:8000/ask \
   -d '{"question": "What are the English proficiency requirements?"}'
 ```
 
-To force a full re-crawl and re-embed (e.g. the crawled pages changed but the seed URLs didn't),
-delete the `chroma_db/` directory and ask a question again.
+The knowledge base lives in the shared ChromaDB server and is used by every environment, so do
+not rebuild it casually.
 
 `data_sources.yaml` supports either plain URL entries or structured entries with explicit category
 hints. Structured entries are preferred when you want better question-to-source matching:
@@ -109,8 +109,8 @@ The chatbot app (backend and frontend) runs in one container; the answers are ge
 vLLM server, and the embedding model and the reranker run in the container on CPU.
 
 1. Create `.env` next to `docker-compose.yml` (never commit it) with the vLLM and ChromaDB
-   settings, e.g. `CHATBOT_LLM_BACKEND=vllm`, `CHATBOT_LLM_API_BASE`, `CHATBOT_LLM_API_KEY`,
-   `CHATBOT_LLM_API_MODEL`, `CHATBOT_CHROMA_HOST`, `CHATBOT_CHROMA_PORT`, `CHATBOT_CHROMA_SSL`.
+   settings: `CHATBOT_LLM_API_BASE`, `CHATBOT_LLM_API_KEY`, `CHATBOT_LLM_API_MODEL`,
+   `CHATBOT_CHROMA_HOST`, `CHATBOT_CHROMA_PORT`, `CHATBOT_CHROMA_SSL` (all required).
 2. Build and start:
 
    ```bash
@@ -133,21 +133,26 @@ All settings are environment variables prefixed with `CHATBOT_`, defined in `app
 | `CHATBOT_CRAWL_ALLOWED_DOMAINS` | `["uni-trier.de"]`   | Domains (and subdomains) links are allowed to point to |
 | `CHATBOT_CRAWL_EXCLUDED_URLS` | `[]`                    | URL substrings to skip during crawling             |
 | `CHATBOT_CRAWL_MAX_PAGES`   | `200`                     | Safety cap on total pages visited per crawl         |
-| `CHATBOT_DB_DIR`            | `./chroma_db`             | Chroma persistent storage directory                |
+| `CHATBOT_CHROMA_HOST`       | required                  | Host of the shared ChromaDB server                 |
+| `CHATBOT_CHROMA_PORT`       | required                  | Port of the shared ChromaDB server                 |
+| `CHATBOT_CHROMA_SSL`        | required                  | `true` / `false`: HTTPS to the ChromaDB server     |
+| `CHATBOT_CHROMA_API_KEY`    | none                      | Bearer token for the ChromaDB server, if it needs one |
 | `CHATBOT_COLLECTION_NAME`   | `chroma_db`               | Chroma collection name                             |
 | `CHATBOT_CHUNK_SIZE`        | `300`                     | Characters per chunk when splitting documents      |
 | `CHATBOT_CHUNK_OVERLAP`     | `50`                      | Character overlap between consecutive chunks       |
 | `CHATBOT_DEFAULT_K`         | `2`                       | Default number of chunks retrieved per question    |
-| `CHATBOT_HF_MODEL_REPO`     | `Qwen/Qwen2.5-3B-Instruct`| Hugging Face model id, loaded via `AutoModelForCausalLM` |
-| `CHATBOT_DEVICE`            | `cpu`                     | `cpu` (never takes a GPU), `auto` (picks the least-busy CUDA GPU, then MPS, then CPU), or an explicit `torch` device string such as `cuda:1` or `mps` |
+| `CHATBOT_LLM_API_BASE`      | required                  | vLLM server, e.g. `http://<host>:<port>/v1`        |
+| `CHATBOT_LLM_API_KEY`       | required                  | API key of the vLLM server                         |
+| `CHATBOT_LLM_API_MODEL`     | required                  | Model id, as `GET <api base>/models` lists it      |
+| `CHATBOT_DEVICE`            | `cpu`                     | Device of the embedding model and the reranker: `cpu` (never takes a GPU), `auto` (picks the least-busy CUDA GPU, then MPS, then CPU), or an explicit `torch` device string such as `cuda:1` or `mps` |
 | `CHATBOT_MAX_NEW_TOKENS`    | `512`                     | Max tokens generated per answer                    |
 | `CHATBOT_REPETITION_PENALTY`| `1.15`                    | Repetition penalty applied during generation       |
 | `CHATBOT_GENERATION_TIMEOUT_S` | `90.0`                 | Soft generation time cap (seconds) so a stuck request can't hang forever |
 
-Example: switch to a different instruct model without editing code:
+Example: use another model served by the vLLM server without editing code:
 
 ```bash
-CHATBOT_HF_MODEL_REPO=Qwen/Qwen2.5-7B-Instruct uvicorn main:app --reload
+CHATBOT_LLM_API_MODEL=<model id> uvicorn main:app --reload
 ```
 
 ## Performance notes
@@ -158,7 +163,7 @@ CHATBOT_HF_MODEL_REPO=Qwen/Qwen2.5-7B-Instruct uvicorn main:app --reload
 1. **Ingestion vs. query** — separated. `ensure_ingested()` runs before `/ask` answers a question,
    but skips the crawl/embed entirely (a simple `collection.count()` check) unless the collection
    is empty. Query only ever calls `collection.query()`.
-2. **Client** — `chromadb.PersistentClient(path=settings.db_dir)`, and the collection handle is
+2. **Client** — `chromadb.HttpClient` to the shared ChromaDB server, and the collection handle is
    `@lru_cache`d, so it's created once per process and reused, not recreated per request.
 3. **Batching** — `ingest_documents()` embeds and upserts in batches (capped at
    `collection._client.get_max_batch_size()`, e.g. 5461), not one chunk at a time.

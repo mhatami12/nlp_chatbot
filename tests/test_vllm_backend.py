@@ -1,5 +1,5 @@
-"""settings.llm_backend = "vllm": the generator is a vLLM server called over its
-OpenAI-compatible API (src/llm/model_provider.py VLLMChatLLM). No server is needed here:
+"""The generator is the vLLM server, called over its OpenAI-compatible API
+(src/llm/model_provider.py VLLMChatLLM). No server is needed here:
 httpx.post is replaced by a fake that returns a recorded reply."""
 import logging
 from unittest.mock import patch
@@ -62,24 +62,32 @@ def test_an_http_error_is_raised_not_hidden():
             _llm().chat([ChatMessage(role=MessageRole.USER, content="Say hello.")])
 
 
-def test_configure_uses_the_vllm_server_and_loads_no_model(monkeypatch):
-    monkeypatch.setattr(settings, "llm_backend", "vllm")
+def test_configure_uses_the_vllm_server(monkeypatch):
     monkeypatch.setattr(settings, "llm_api_base", "http://vllm.test:8010/v1")
     monkeypatch.setattr(settings, "llm_api_key", "sk-test")
     monkeypatch.setattr(settings, "llm_api_model", "Qwen/Qwen2.5-7B-Instruct-AWQ")
-    with patch("src.llm.model_provider._resolve_stopping_ids") as load_tokenizer:
-        configure_llamaindex_llm("cpu")
+    configure_llamaindex_llm()
     assert isinstance(Settings.llm, VLLMChatLLM)
     assert Settings.llm.model == "Qwen/Qwen2.5-7B-Instruct-AWQ"
-    load_tokenizer.assert_not_called()
 
 
-def test_configure_refuses_vllm_without_server_or_model(monkeypatch):
-    monkeypatch.setattr(settings, "llm_backend", "vllm")
-    monkeypatch.setattr(settings, "llm_api_base", "")
-    monkeypatch.setattr(settings, "llm_api_model", "")
-    with pytest.raises(ValueError, match="llm_api_base, llm_api_model"):
-        configure_llamaindex_llm("cpu")
+def test_the_servers_have_no_defaults():
+    from src.config import Settings as AppSettings
+
+    for name in ("llm_api_base", "llm_api_key", "llm_api_model", "chroma_host", "chroma_port", "chroma_ssl"):
+        assert AppSettings.model_fields[name].is_required(), name
+    for removed in ("llm_backend", "hf_model_repo", "llm_device_map", "db_dir"):
+        assert removed not in AppSettings.model_fields, removed
+
+
+def test_chroma_embedding_model_is_loaded_only_when_used():
+    from src.embeddings.embeddings import LazySentenceTransformerEmbeddingFunction
+
+    ef = LazySentenceTransformerEmbeddingFunction(model_name="BAAI/bge-m3", device="cpu",
+                                                  normalize_embeddings=True)
+    assert ef._model is None                                   # nothing loaded yet
+    assert ef.get_config()["model_name"] == "BAAI/bge-m3"      # what ChromaDB checks
+    assert ef.name() == "sentence_transformer"
 
 
 def test_stop_reason_is_read_from_the_vllm_reply(caplog):

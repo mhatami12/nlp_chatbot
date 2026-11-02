@@ -44,16 +44,14 @@ from src.embeddings.embeddings import get_embedding_function
 
 
 def _build_client() -> chromadb.ClientAPI:
-    """Connects to a remote ChromaDB server when CHATBOT_CHROMA_HOST is set, else uses the local on-disk store."""
-    if settings.chroma_host:
-        headers = {"Authorization": f"Bearer {settings.chroma_api_key}"} if settings.chroma_api_key else None
-        return chromadb.HttpClient(
-            host=settings.chroma_host,
-            port=settings.chroma_port,
-            ssl=settings.chroma_ssl,
-            headers=headers,
-        )
-    return chromadb.PersistentClient(path=settings.db_dir)
+
+    headers = {"Authorization": f"Bearer {settings.chroma_api_key}"} if settings.chroma_api_key else None
+    return chromadb.HttpClient(
+        host=settings.chroma_host,
+        port=settings.chroma_port,
+        ssl=settings.chroma_ssl,
+        headers=headers,
+    )
 
 
 @lru_cache
