@@ -883,39 +883,21 @@ def _chat(prompt: ChatPrompt) -> str:
 
 
 def _log_stop_reason(response) -> None:
-    """Logs why generation stopped: the model produced one of its end tokens
-    (stopping_ids, e.g. Qwen2.5's <|im_end|> 151645 / <|endoftext|> 151643), or it hit
-    max_new_tokens and the answer may be cut off. The end token is removed from the
-    answer text (skip_special_tokens), so it is read from the raw generated ids
-    (HuggingFaceLLM puts them in response.raw["model_output"]). With the vLLM backend the
-    server reports it itself: finish_reason "stop" (end token) or "length" (max_tokens
-    reached), in response.raw = the JSON reply. Logging only."""
+    """Logs why generation stopped, as the vLLM server reports it in its JSON reply
+    (response.raw): finish_reason "stop" (the model's end token) or "length" (max_new_tokens
+    reached, the answer may be cut off). Logging only."""
     try:
         raw = response.raw if isinstance(response.raw, dict) else {}
-        if "choices" in raw:  # vLLM (OpenAI-compatible) reply
-            finish_reason = raw["choices"][0].get("finish_reason")
-            n_tokens = (raw.get("usage") or {}).get("completion_tokens", "?")
-            if finish_reason == "length":
-                logger.warning("LLM stopped WITHOUT an end token (vLLM finish_reason=length, %s answer "
-                               "tokens): max_new_tokens=%d reached, the answer may be cut off",
-                               n_tokens, settings.max_new_tokens)
-            else:
-                logger.info("LLM stopped: vLLM finish_reason=%s (%s answer tokens)", finish_reason, n_tokens)
+        if "choices" not in raw:
             return
-        output = raw.get("model_output")
-        if output is None:
-            return
-        last_id = int(output[0][-1])
-        llm = Settings.llm
-        tokenizer = getattr(llm, "_tokenizer", None)
-        n_tokens = len(tokenizer(response.message.content or "")["input_ids"]) if tokenizer else "?"
-        if last_id in (getattr(llm, "stopping_ids", None) or []):
-            token = tokenizer.convert_ids_to_tokens(last_id) if tokenizer else "?"
-            logger.info("LLM stopped at end token %d %s (~%s answer tokens)", last_id, token, n_tokens)
+        finish_reason = raw["choices"][0].get("finish_reason")
+        n_tokens = (raw.get("usage") or {}).get("completion_tokens", "?")
+        if finish_reason == "length":
+            logger.warning("LLM stopped WITHOUT an end token (vLLM finish_reason=length, %s answer "
+                           "tokens): max_new_tokens=%d reached, the answer may be cut off",
+                           n_tokens, settings.max_new_tokens)
         else:
-            logger.warning("LLM stopped WITHOUT an end token (last id %d, ~%s answer tokens): "
-                           "max_new_tokens=%d reached, the answer may be cut off",
-                           last_id, n_tokens, settings.max_new_tokens)
+            logger.info("LLM stopped: vLLM finish_reason=%s (%s answer tokens)", finish_reason, n_tokens)
     except Exception:  # noqa: BLE001 - a log line must never break answering
         logger.debug("could not determine the stop reason", exc_info=True)
 

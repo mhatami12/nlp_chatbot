@@ -1,0 +1,15 @@
+services:
+  chatbot:
+    build: .
+    image: nlp-chatbot
+    env_file: .env
+    environment:
+      CHATBOT_DEVICE: cpu
+      CHATBOT_CHAT_HISTORY_DB_PATH: /app/var/chat_history.db
+      CHATBOT_LOG_DIR: /app/var/logs
+      CHATBOT_CACHE_DIR: /app/var/cache
+    volumes:
+      - ./var:/app/var
+    ports:
+      - "8000:8000"
+    restart: unless-stopped

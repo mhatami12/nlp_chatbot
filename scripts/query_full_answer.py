@@ -30,7 +30,7 @@ ensure_ingested(collection, settings.data_dir)
 
 device = _resolve_device(settings.device)
 configure_llamaindex_embed_model(device)
-configure_llamaindex_llm(device)
+configure_llamaindex_llm()
 
 # Get answer
 result = answer_question(collection, question, k)

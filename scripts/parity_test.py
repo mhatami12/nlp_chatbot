@@ -24,19 +24,9 @@ QUESTIONS = [
 
 
 def _build_chroma_client() -> chromadb.ClientAPI:
-    if settings.chroma_host:
-        headers = (
-            {"Authorization": f"Bearer {settings.chroma_api_key}"}
-            if settings.chroma_api_key
-            else None
-        )
-        return chromadb.HttpClient(
-            host=settings.chroma_host,
-            port=settings.chroma_port,
-            ssl=settings.chroma_ssl,
-            headers=headers,
-        )
-    return chromadb.PersistentClient(path=settings.db_dir)
+    from src.vectordb.chroma_client import _build_client
+
+    return _build_client()
 
 
 def _record(question: str, result, elapsed: float) -> dict:
@@ -63,7 +53,7 @@ def run() -> list[dict]:
 
     device = _resolve_device(settings.device)
     configure_llamaindex_embed_model(device)
-    configure_llamaindex_llm(device)
+    configure_llamaindex_llm()
     print(f"resolved device: {device}")
 
     results = []
