@@ -1,0 +1,24 @@
+# only what the image needs: main.py, data_sources.yaml, requirements.txt, src/, rag-chat-ui/
+.git
+.env
+.venv
+venv
+.cache
+.claude
+.idea
+.serena
+__pycache__
+*.py[cod]
+chroma_db
+chat_history.db*
+logs
+var
+static
+eval_data
+Library
+rag-chat-ui/node_modules
+rag-chat-ui/dist
+tests
+scripts
+docs
+Test_Code

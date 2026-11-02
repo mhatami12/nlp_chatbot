@@ -27,3 +27,5 @@ eval_data/
 .serena/
 
 Library/
+# runtime data of the Docker container (chat history, logs, model cache)
+var/

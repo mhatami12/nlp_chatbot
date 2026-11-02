@@ -103,6 +103,24 @@ Nested links discovered from those seed pages are crawled too, and the crawler n
 seed category forward as a hint so later retrieval can associate questions with more relevant
 source links.
 
+## Running with Docker (server without a GPU)
+
+The chatbot app (backend and frontend) runs in one container; the answers are generated on the
+vLLM server, and the embedding model and the reranker run in the container on CPU.
+
+1. Create `.env` next to `docker-compose.yml` (never commit it) with the vLLM and ChromaDB
+   settings, e.g. `CHATBOT_LLM_BACKEND=vllm`, `CHATBOT_LLM_API_BASE`, `CHATBOT_LLM_API_KEY`,
+   `CHATBOT_LLM_API_MODEL`, `CHATBOT_CHROMA_HOST`, `CHATBOT_CHROMA_PORT`, `CHATBOT_CHROMA_SSL`.
+2. Build and start:
+
+   ```bash
+   docker compose up -d --build
+   docker compose logs -f
+   ```
+
+The app listens on port 8000. Chat history, logs and the downloaded models are kept in `./var`,
+so they survive rebuilding the image.
+
 ## Configuration
 
 All settings are environment variables prefixed with `CHATBOT_`, defined in `app/config.py`.
@@ -121,7 +139,7 @@ All settings are environment variables prefixed with `CHATBOT_`, defined in `app
 | `CHATBOT_CHUNK_OVERLAP`     | `50`                      | Character overlap between consecutive chunks       |
 | `CHATBOT_DEFAULT_K`         | `2`                       | Default number of chunks retrieved per question    |
 | `CHATBOT_HF_MODEL_REPO`     | `Qwen/Qwen2.5-3B-Instruct`| Hugging Face model id, loaded via `AutoModelForCausalLM` |
-| `CHATBOT_DEVICE`            | `auto`                    | `auto` (picks the least-busy CUDA GPU, then MPS, then CPU), or an explicit `torch` device string |
+| `CHATBOT_DEVICE`            | `cpu`                     | `cpu` (never takes a GPU), `auto` (picks the least-busy CUDA GPU, then MPS, then CPU), or an explicit `torch` device string such as `cuda:1` or `mps` |
 | `CHATBOT_MAX_NEW_TOKENS`    | `512`                     | Max tokens generated per answer                    |
 | `CHATBOT_REPETITION_PENALTY`| `1.15`                    | Repetition penalty applied during generation       |
 | `CHATBOT_GENERATION_TIMEOUT_S` | `90.0`                 | Soft generation time cap (seconds) so a stuck request can't hang forever |

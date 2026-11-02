@@ -1,0 +1,23 @@
+# Runs the chatbot on a server without a GPU:  docker compose up -d --build
+#
+# .env (next to this file, never in git) holds the vLLM and ChromaDB settings and keys,
+# e.g. CHATBOT_LLM_BACKEND=vllm, CHATBOT_LLM_API_BASE, CHATBOT_LLM_API_KEY,
+# CHATBOT_LLM_API_MODEL, CHATBOT_CHROMA_HOST, ... (see src/config.py).
+#
+# Everything the app writes - chat history, logs and the downloaded embedding and reranker
+# models - goes to ./var on the server, so it survives rebuilding the image.
+services:
+  chatbot:
+    build: .
+    image: nlp-chatbot
+    env_file: .env
+    environment:
+      CHATBOT_DEVICE: cpu
+      CHATBOT_CHAT_HISTORY_DB_PATH: /app/var/chat_history.db
+      CHATBOT_LOG_DIR: /app/var/logs
+      CHATBOT_CACHE_DIR: /app/var/cache
+    volumes:
+      - ./var:/app/var
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
