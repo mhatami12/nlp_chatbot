@@ -68,7 +68,14 @@ class Settings(BaseSettings):
     # quoted the sources almost word for word, while both Phi models paraphrased and dropped
     # details. The env variable CHATBOT_HF_MODEL_REPO (or .env) still overrides this.
     hf_model_repo: str = "Qwen/Qwen2.5-3B-Instruct"
-    device: str = "auto"
+    # Device for the embedding model, the reranker and a local generator (llm_backend "local").
+    # "cpu" by default: the app never takes a GPU unless asked to. With llm_backend "vllm" the
+    # generator runs on the vLLM server, and the two search models are fast enough on CPU;
+    # with "auto" they had silently taken GPU memory on the shared server (seen 2026-10-28).
+    # Set CHATBOT_DEVICE in .env to use an accelerator: "auto" (least-busy CUDA GPU, then
+    # MPS, then CPU), or explicitly "cuda", "cuda:1", "mps" - e.g. "mps" on a Mac that runs
+    # the generator locally, which would be very slow on CPU.
+    device: str = "cpu"
     # Optional device_map for the generator only (embeddings and reranker keep `device`).
     # "auto" lets transformers/accelerate split the model across all visible GPUs - needed
     # on the shared server when no single free GPU fits the 7B model (e.g. two free 11 GB

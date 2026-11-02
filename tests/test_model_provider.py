@@ -72,3 +72,9 @@ def test_resolve_stopping_ids_handles_missing_eos_token_everywhere():
         mock_from_pretrained.return_value = MagicMock(eos_token_id=None)
         mock_tokenizer.return_value = MagicMock(eos_token_id=None)
         assert _resolve_stopping_ids("some/repo") == []
+
+
+def test_the_default_device_is_cpu_so_no_gpu_is_taken_unless_asked():
+    from src.config import Settings
+
+    assert Settings.model_fields["device"].default == "cpu"
