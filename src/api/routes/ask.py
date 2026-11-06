@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
@@ -129,6 +130,7 @@ def _answer(
 ) -> AskResponse:
     """The answer to one question (POST /ask and POST /ask/attachment). Nothing is stored.
     attachment_text: text of the attached PDFs, used in the answer prompts only."""
+    request_started = time.monotonic()
     collection = get_collection()
 
     gpa_answer = try_answer_gpa_conversion(query)
@@ -144,8 +146,10 @@ def _answer(
             categories_used=["calculator"],
         )
     else:
+        started = time.monotonic()
         try:
             ensure_ingested(collection, settings.data_dir)
+            logger.info("Knowledge base check (ensure_ingested) took %.2fs", time.monotonic() - started)
         except FileNotFoundError as exc:
             logger.error("Automatic ingestion failed: %s", exc)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -177,6 +181,7 @@ def _answer(
         )
 
     ask_response.attachments_used = list(attachment_names)
+    logger.info("Whole /ask request took %.2fs", time.monotonic() - request_started)
     return ask_response
 
 

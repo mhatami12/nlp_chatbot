@@ -1,32 +1,7 @@
-"""LlamaIndex-based hybrid retrieval pipeline: keyword+vector hybrid search
-over a widened candidate pool, local CrossEncoder reranking down to the
-final context size, category-aware filtering, and a distance-threshold
-cutoff that declines to answer instead of forcing a response from
-irrelevant context.
-
-Pipeline order: hybrid fusion retrieval (candidate pool, see
-rerank_candidate_pool_size) -> CrossEncoder rerank -> top-k -> category
-filter + distance threshold (on the reranked top-k, not before - see
-DistanceThresholdPostprocessor's docstring for why the distance check has
-to read from node metadata rather than node.score to survive both fusion
-and reranking) -> context -> build_prompt -> Settings.llm.chat -> answer
-fabrication guards.
-
-Built on LlamaIndex's retriever/postprocessor primitives (see
-src/retrieval/postprocessors.py for the two custom NodePostprocessors),
-with embedding-model setup in src/embeddings/embeddings.py, LLM setup in
-src/llm/model_provider.py, and vector-store wiring in
-src/vectordb/chroma_client.py.
-
-This module also owns the deterministic, text-only answer-correction
-helpers below (_strip_fabricated_amounts, _strip_fabricated_ects_conversion,
-_ensure_mandatory_module_list_complete): they operate purely on the
-generated answer text and retrieved hits, independent of retrieval
-mechanics, so they live alongside the orchestration that calls them.
-"""
 import logging
 import math
 import re
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -105,17 +80,6 @@ from src.retrieval.corpus_frequency import get_document_frequency, get_phrase_do
 
 nlp = spacy.load("en_core_web_sm")
 
-# Measured against the live collection (1951 chunks, single-institution corpus):
-# almost every word falls under 5% - "degree" 3.4%, "programme" 3.5%, "application"
-# 2.9%, "semester" 3.0%, "english" 2.2%, "admission" 1.3% all sit well below this and
-# stay eligible. Only a small top cluster clears 5%: "trier" 40.6%, "university"
-# 10.7%, "campus" 6.9%, "students" 5.1%, "information" 5.3% - words that describe the
-# corpus itself (every page is a Trier University page) rather than what a specific
-# question is about. The 20-25% suggested as a starting point turned out too high for
-# a corpus this topically narrow: at that threshold only "trier" would be excluded,
-# and "university" (10.7%) would still pass through as if it were a good
-# discriminator. 5% is the actual cut point in the real distribution between that
-# generic top cluster and everything else - not a round-number guess.
 _MAX_KEYWORD_DOCUMENT_FREQUENCY = 0.05
 
 
@@ -257,11 +221,6 @@ def _extract_amount_mentions(hits: list[SourceHit]) -> list[str]:
 
 
 
-# The sentence-level guards below drop whole sentences. They used to re-join the kept
-# sentences with " ", which also turned every line break of the answer into a space -
-# so a correctly formatted bulleted / structured answer reached the UI as one line.
-# These two helpers keep each original separator (the one with the most line breaks
-# wins when a dropped sentence sat between two kept ones).
 _SENTENCE_SPLIT = re.compile(r"((?<=[.!?])\s+)")
 
 
@@ -292,18 +251,6 @@ _ECTS_SEGMENT_SPLIT = re.compile(r"(\n\s*\n+|(?<=[.!?])\s+)")
 
 
 def _strip_fabricated_amounts(hits: list[SourceHit], answer: str) -> str:
-    """Deletes any sentence in the answer that states a specific currency amount not
-    found anywhere in the retrieved context - observed failure mode: the model
-    prepending a fabricated "$0" sentence even when context expresses "no fee" as a
-    plain negation rather than a numeral, which survives even an explicit
-    verbatim-quoting instruction in the system prompt (verbatim-quoting only
-    constrains how real numbers get copied, not whether the model invents one to
-    stand in for a negation). Removes the whole sentence rather than just the digit,
-    so a broken fragment isn't left behind in its place.
-
-    Fails safe: if every sentence would be removed, returns the answer unchanged
-    rather than returning an empty string.
-    """
     genuine_digit_values = {_normalize_amount_digits(a) for a in _extract_amount_mentions(hits)}
     if not genuine_digit_values:
         return answer
@@ -331,47 +278,12 @@ _ECTS_WORD_PATTERN = re.compile(r"\bECTS\b", re.IGNORECASE)
 
 
 def _is_fabricated_conversion_segment(segment: str) -> bool:
-    """A segment is treated as a fabricated ECTS<->LP conversion if it contains a
-    LaTeX-style formula, OR mentions ECTS alongside a conversion verb (equals,
-    corresponds, divide, multiply, ...) - deliberately not also requiring the literal
-    text "LP", since the observed fabrications phrase the invented ratio in terms of
-    "credits" ("10 credits correspond to one semester") without ever spelling out "LP".
-    ECTS never appears anywhere in the source data, so any attempt to relate it to
-    anything via a conversion verb is fabricated regardless of the exact wording used.
-    """
     if _LATEX_MARKER_PATTERN.search(segment):
         return True
     return bool(_ECTS_WORD_PATTERN.search(segment) and _CONVERSION_VERB_PATTERN.search(segment))
 
 
 def _strip_fabricated_ects_conversion(answer: str) -> str:
-    """Removes any sentence or paragraph that invents an ECTS<->LP conversion formula
-    or performs arithmetic to translate between them - confirmed (see investigation)
-    that no such conversion factor exists anywhere in the source data (ECTS never
-    appears in any raw source page, only LP), so any segment presenting one is
-    fabricated by definition, even if its resulting number happens to coincide with a
-    real LP figure elsewhere in context - a system-prompt instruction telling the model
-    not to do this was confirmed present in the literal prompt but did not reliably
-    stop the model from doing it anyway, so this is a deterministic backstop rather
-    than relying on prompt compliance alone.
-
-    Splits on BOTH blank lines and sentence-ending punctuation, not just one or the
-    other: a fabrication can show up as its own blank-line-separated paragraph (with a
-    LaTeX block), or as a second sentence glued onto the correct answer with no line
-    break at all ("...120 LP overall. Since 1 LP equals 6 ECTS credits, the total
-    would be 120 * 6 = 720 ECTS.").
-
-    Unlike _strip_fabricated_amounts, this doesn't cross-check the resulting number
-    against genuine context values: the presence of a conversion apparatus at all is
-    the reliable fabrication signal, not whether its output happens to look plausible.
-
-    Once a fabricated-conversion segment is found, any later segment that still names
-    an ECTS figure is dropped too, since that number is a product of the same invented
-    reasoning even if presented as a plain "therefore" conclusion.
-
-    Fails safe: if every segment would be removed, returns the answer unchanged rather
-    than returning an empty string.
-    """
     items = []
     conversion_seen = False
     for sep, segment in _split_keeping_separators(answer.strip(), _ECTS_SEGMENT_SPLIT):
@@ -416,28 +328,6 @@ def _sentence_falsely_acknowledges_user_detail(sentence: str, question: str) -> 
 
 
 def _strip_false_acknowledgment_of_user_details(answer: str, question: str) -> str:
-    """Removes any sentence that thanks the user for "providing" identifying details
-    (application ID, date of birth, matriculation/registration number, ...) that the
-    user never actually supplied - confirmed (see investigation) as a reproducible
-    fabrication where the model misreads a retrieved chunk's INSTRUCTION ("include your
-    application ID and date of birth when contacting the Admissions Office") as if it
-    were an acknowledgment that the user already provided those details, even though
-    the office chunk is itself telling the *reader* what to include, not confirming
-    receipt of anything. A system-prompt instruction not to do this was added
-    alongside this check, but per the project's existing pattern
-    (_strip_fabricated_ects_conversion, _strip_fabricated_amounts) prompt-only fixes
-    for this class of model behavior have not proven reliable, so this deterministic
-    backstop is the one actually relied upon.
-
-    Only strips sentences matching the "thank you ... for providing/your ... <detail>"
-    acknowledgment shape and only when no ID-like number or date appears anywhere in
-    the user's own question - a correctly-phrased instructional sentence elsewhere in
-    the same answer (e.g. "you should include your application ID ... when contacting
-    them") doesn't match the acknowledgment shape and is left untouched.
-
-    Fails safe: if every sentence would be removed, returns the answer unchanged rather
-    than returning an empty string.
-    """
     items = []
     for sep, sentence in _split_keeping_separators(answer.strip()):
         keep = not _sentence_falsely_acknowledges_user_detail(sentence, question)
@@ -461,15 +351,7 @@ def _question_asks_about_mandatory_modules(question: str) -> bool:
 
 
 def _ensure_mandatory_module_list_complete(question: str, hits: list[SourceHit], answer: str) -> str:
-    """Rebuilds the answer directly from the synthesized Pflichtmodule chunk when the
-    model's summary drops one of the five mandatory modules or miscounts the total -
-    confirmed (see investigation) to happen even though the complete, verified list is
-    present in context: a second, vaguer chunk about "ten mandatory core courses" from
-    an unrelated overview page is also retrieved, and the model has been observed to
-    truncate the real 5-module list to four items and misstate the total instead of
-    using the correct chunk. Only ever uses module names/credits pulled verbatim from
-    the synthesized chunk, never a fabricated one.
-    """
+
     if not _question_asks_about_mandatory_modules(question):
         return answer
 
@@ -506,11 +388,6 @@ RELATED_ENTRY_FACT_MARKER = "two to three weeks"
 
 
 def _ensure_related_entry_facts_included(answer: str, hits: list[SourceHit]) -> str:
-    """Appends manual-qa:10's grace-period sentence, copied verbatim (not paraphrased,
-    not reconstructed), when manual-qa:23 is the primary (rank #1) source, manual-qa:10
-    is also present among the retrieved hits, and the generated answer doesn't already
-    mention the grace period.
-    """
     if not hits or hits[0].source != RELATED_ENTRY_FACT_PRIMARY_SOURCE:
         return answer
     if RELATED_ENTRY_FACT_MARKER in answer.lower():
@@ -538,12 +415,6 @@ def _ensure_related_entry_facts_included(answer: str, hits: list[SourceHit]) -> 
         f"{grace_period_sentence}"
     )
 
-
-# The study plan abbreviates the semester as "Wi" / "Su" ("Sem.: Wi", "1. Semester (Wi)"),
-# and the model copies that verbatim: "Applied Linguistics (P) is usually offered in the Wi
-# semester." The study plan's own legend defines them ("Wi Winter term", "So Summer term";
-# the table itself writes "Su"), so the answer spells them out. Done in code, after the
-# grounding check and the guards, so it changes nothing about which sentences are kept.
 _SEMESTER_NAMES = {"Wi": "winter", "Su": "summer"}
 _URL_PATTERN = re.compile(r"https?://\S+")
 _SEMESTER_PAIR = re.compile(r"\b(Wi|Su)\s*(?:/|\+|and|&)\s*(Wi|Su)\b(?:\s+(?:semesters?|terms?))?")
@@ -631,44 +502,6 @@ def _strip_urls_from_text(answer: str) -> str:
     return "\n".join(lines)
 
 class ChromaKeywordRetriever(BaseRetriever):
-    """Full-corpus $contains keyword search - the keyword half of hybrid search.
-
-    The $contains filter shape mirrors, but can't literally reuse, a
-    vector-search re-ranking pass: this needs to search the full corpus
-    independently. It is fused with the vector retriever below by
-    QueryFusionRetriever.
-
-    Chroma's $contains is a boolean substring filter with no relevance score
-    of its own, so this fetches every match unranked and unlimited (no
-    `limit=` on the get() call - a limit there would truncate in whatever
-    arbitrary order Chroma returns matches in, potentially dropping the most
-    relevant one before we ever see it), scores each by how many times the
-    matched keywords occur in it, and only truncates to similarity_top_k
-    *after* sorting by that score. Fusion (see _build_fusion_retriever) now
-    min-max normalizes this score against this retriever's own list before
-    weighting it low relative to the vector retriever, so it only ever acts
-    as a minor tie-breaker - but it still needs a real internal ranking
-    rather than a flat tie that left result order at the mercy of Chroma's
-    internal
-    ordering (confirmed via the parity test: a generic overview-page chunk
-    was outranking the actual proof-of-english-language-proficiency page
-    because it happened to come back first from Chroma, not because it
-    matched better).
-
-    Match strength is counted with a case-insensitive \\b word-boundary
-    regex, not a raw substring count. Chroma's $contains itself is a plain
-    substring filter, which let a lowercased short acronym like "ects"
-    (from "ECTS") false-positive-match completely unrelated pages purely
-    because they contained ordinary words ending in those four letters -
-    "proj-ects", "eff-ects", "cont-acts" is a near miss but "aspects" /
-    "projects" both contain "ects" verbatim. A page about "Research &
-    Projects" scored as a top keyword hit for an ECTS question purely from
-    "projects" appearing three times, confirmed by inspecting that chunk's
-    raw text directly. Word-boundary scoring reduces that page's score for
-    "ects" to zero, and documents whose only $contains hit turns out to be
-    such an artifact (total match strength 0 across all keywords) are
-    dropped entirely rather than returned as a zero-relevance "match".
-    """
 
     def __init__(self, collection: "chromadb.Collection", similarity_top_k: int):
         self._collection = collection
@@ -712,14 +545,6 @@ class ChromaKeywordRetriever(BaseRetriever):
 
 
 class VectorDistanceTaggingRetriever(BaseRetriever):
-    """Vector-only leg of hybrid search. Doesn't threshold by distance itself -
-    see retrieve() for why that check now happens after reranking instead. Its
-    job here is narrower: tag each node's real cosine distance into metadata
-    (under VECTOR_DISTANCE_METADATA_KEY) before returning it, since both
-    QueryFusionRetriever and the CrossEncoder reranker overwrite
-    NodeWithScore.score downstream, and DistanceThresholdPostprocessor needs
-    the original value to still be recoverable by the time it finally runs.
-    """
 
     def __init__(self, index: VectorStoreIndex, similarity_top_k: int):
         self._inner = VectorIndexRetriever(index=index, similarity_top_k=similarity_top_k)
@@ -737,8 +562,7 @@ class VectorDistanceTaggingRetriever(BaseRetriever):
 
 
 def _format_scored_nodes(nodes: list[NodeWithScore]) -> str:
-    """Two lines per node for the score_node logs: score, cosine distance (only nodes
-    from the vector leg have one) and url, then the start of the chunk text."""
+
     lines = []
     for n in nodes:
         metadata = n.node.metadata or {}
@@ -757,12 +581,7 @@ _LOG_TEXT_CHARS = 200   # chunk text shown per node in the score_node logs
 
 
 def _build_fusion_retriever(collection: "chromadb.Collection") -> QueryFusionRetriever:
-    """Builds the hybrid candidate-pool retriever. Sized to
-    settings.rerank_candidate_pool_size (~20-30) rather than to the final
-    context size - reranking needs real material to choose from, not just a
-    re-sort of an already-narrow top-k. The final cut to top-k happens in
-    retrieve(), after CrossEncoder reranking.
-    """
+
     index = build_llamaindex_vector_index(collection)
     pool_size = settings.rerank_candidate_pool_size
 
@@ -771,20 +590,6 @@ def _build_fusion_retriever(collection: "chromadb.Collection") -> QueryFusionRet
 
     return QueryFusionRetriever(
         retrievers=[vector_retriever, keyword_retriever],
-        # RECIPROCAL_RANK ranks purely by list position, discarding how close the
-        # underlying scores actually are - confirmed via the parity test to let a
-        # single incidental keyword hit (e.g. "semesters" appearing, entirely
-        # coincidentally, in an admission-deadline or exam-retake chunk that has
-        # nothing to do with the question) out-vote the genuinely best vector
-        # result, since a node present in *both* lists sums two rank-scores
-        # while the best vector-only node only gets one. RELATIVE_SCORE instead
-        # min-max normalizes each retriever's real scores and scales by
-        # retriever_weights before summing, so the keyword signal can nudge a
-        # tie but can no longer arithmetically overtake a vector result that's
-        # clearly stronger. retriever_weights is silently ignored in
-        # RECIPROCAL_RANK mode (see fusion_retriever.py's
-        # _reciprocal_rerank_fusion) - RELATIVE_SCORE is required for it to do
-        # anything at all.
         mode=FUSION_MODES.RELATIVE_SCORE,
         retriever_weights=[0.8, 0.2],  # vector is the primary signal; keyword is a minority tie-breaker
         similarity_top_k=pool_size,
@@ -797,28 +602,19 @@ def _build_fusion_retriever(collection: "chromadb.Collection") -> QueryFusionRet
 # once at import time (same pattern as the spaCy `nlp` model above) rather than
 # per-request, since model loading dominates latency far more than a single
 # rerank call does.
-_reranker = CrossEncoder(settings.reranker_model, device=_resolve_device(settings.device))
+# reranker_max_length (None = the model's own 512 tokens) caps each (question, chunk) pair; the
+# cost grows with it, which matters on CPU.
+_reranker = CrossEncoder(settings.reranker_model, device=_resolve_device(settings.device),
+                         max_length=settings.reranker_max_length)
 
 
 def _rerank_nodes(question: str, nodes: list[NodeWithScore], top_n: int) -> list[NodeWithScore]:
-    """Cross-encoder reranking: unlike the bi-encoder dense retriever (which
-    embeds the question and each chunk independently, then compares vectors),
-    a cross-encoder scores the (question, chunk) pair jointly through one
-    forward pass, which is slower per-pair but a substantially stronger
-    relevance signal - viable here specifically because it only has to run
-    over the widened candidate pool (~20-30 nodes), not the whole corpus.
-
-    Overwrites each returned node's .score with the cross-encoder's own
-    relevance score (previously the fused relative-score from
-    QueryFusionRetriever) - by this point in the pipeline the fused score has
-    already done its job of picking the candidate pool, and the cross-encoder
-    score is the more meaningful signal for whatever reads SourceHit.distance
-    afterward (see _node_to_source_hit).
-    """
     if not nodes:
         return []
     pairs = [(question, node.node.get_content()) for node in nodes]
-    scores = _reranker.predict(pairs)
+    started = time.monotonic()
+    scores = _reranker.predict(pairs, show_progress_bar=False)
+    logger.info("Reranked %d candidate(s) in %.2fs", len(pairs), time.monotonic() - started)
     reranked = sorted(zip(nodes, scores), key=lambda pair: pair[1], reverse=True)
     return [
         NodeWithScore(node=node.node, score=float(score))
@@ -844,17 +640,13 @@ def _node_to_source_hit(node_with_score: NodeWithScore) -> SourceHit:
 def retrieve(
     collection: "chromadb.Collection", question: str, k: int | None = None
 ) -> tuple[list[SourceHit], list[str]]:
-    """Fused hybrid search over a widened candidate pool -> CrossEncoder rerank
-    down to k -> category filter + distance threshold on that reranked top-k
-    (not before - a chunk that reranking correctly surfaced shouldn't have
-    already been discarded by a pre-rerank filter working off cruder signals).
-    Returns (hits, categories_used).
-    """
     k = k or settings.default_k
     retriever = _build_fusion_retriever(collection)
     query_bundle = QueryBundle(question)
 
+    started = time.monotonic()
     candidate_nodes = retriever.retrieve(query_bundle)
+    logger.info("Hybrid search (embedding + vector + keyword) took %.2fs", time.monotonic() - started)
     reranked_nodes = _rerank_nodes(question, candidate_nodes, top_n=k)
 
     categories_used = _detect_question_categories(question)
@@ -877,15 +669,15 @@ def _chat(prompt: ChatPrompt) -> str:
         ChatMessage(role=MessageRole.SYSTEM, content=prompt.system),
         ChatMessage(role=MessageRole.USER, content=prompt.user),
     ]
+    started = time.monotonic()
     response = Settings.llm.chat(messages)
+    logger.info("LLM call took %.2fs", time.monotonic() - started)
     _log_stop_reason(response)
     return (response.message.content or "").strip()
 
 
 def _log_stop_reason(response) -> None:
-    """Logs why generation stopped, as the vLLM server reports it in its JSON reply
-    (response.raw): finish_reason "stop" (the model's end token) or "length" (max_new_tokens
-    reached, the answer may be cut off). Logging only."""
+
     try:
         raw = response.raw if isinstance(response.raw, dict) else {}
         if "choices" not in raw:
@@ -905,16 +697,6 @@ def _log_stop_reason(response) -> None:
 def answer_question(
     collection: "chromadb.Collection", question: str, k: int | None = None, attachment_text: str | None = None,
 ) -> AnswerResult:
-    """Orchestrates a full retrieval pass: validate -> hybrid retrieve (widened
-    pool -> CrossEncoder rerank -> category filter + distance threshold, see
-    retrieve()) -> empty-context short circuit (never forces an answer from
-    irrelevant context) -> build_prompt -> Settings.llm.chat -> answer
-    fabrication guards.
-
-    attachment_text: text of a PDF the user attached. It is added to the answer prompts so
-    the model knows the user's situation; retrieval and the grounding check still use only
-    the knowledge base, so every sentence of the answer is still backed by an official source.
-    """
     logger.info("Answering question via LlamaIndex pipeline: %r", question)
     if collection.count() == 0:
         raise EmptyCollectionError("Collection is empty and automatic ingestion did not populate it.")
