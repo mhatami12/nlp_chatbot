@@ -1,6 +1,5 @@
 export const strings = {
   newChat: 'New chat',
-  history: 'HISTORY',
   headline: 'How can I help?',
   subtitle:
     'Ask me about study documents, examination regulations, and deadlines at Trier University.',
@@ -13,13 +12,6 @@ export const strings = {
   thinking: 'Thinking...',
   errorMessage: "Couldn't reach the assistant. Try again.",
   sourceSiteName: 'Trier University',
-  deleteChat: 'Delete chat',
-  deleteConfirm: 'Delete this chat?',
-  confirm: 'Delete',
-  cancel: 'Cancel',
-  deleteError: "Couldn't delete. Try again.",
-  openMenu: 'Open menu',
-  closeMenu: 'Close menu',
   send: 'Send',
   attachPdf: 'Attach a PDF',
   removeAttachment: 'Remove attachment',

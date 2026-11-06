@@ -166,8 +166,7 @@ def test_multipart_answer_has_no_chip_for_the_whole_answer():
     client = TestClient(app)
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
          patch("src.api.routes.ask.ensure_ingested"), \
-         patch("src.api.routes.ask.answer_question", return_value=result), \
-         patch("src.api.routes.ask._persist_exchange"):
+         patch("src.api.routes.ask.answer_question", return_value=result):
         response = client.post("/api/ask", json={"query": "1. How many credits? 2. When?"})
     assert response.status_code == 200
     assert response.json()["source"] is None and response.json()["primary_source"] is None
@@ -187,8 +186,7 @@ def test_not_covered_answer_has_no_chip():
     client = TestClient(app)
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
          patch("src.api.routes.ask.ensure_ingested"), \
-         patch("src.api.routes.ask.answer_question", return_value=result), \
-         patch("src.api.routes.ask._persist_exchange"):
+         patch("src.api.routes.ask.answer_question", return_value=result):
         response = client.post("/api/ask", json={"query": "Can I bring my dog to the exam?"})
     assert response.status_code == 200
     assert response.json()["answer"].endswith("Admission Office: admission@uni-trier.de")
@@ -222,9 +220,6 @@ def test_ask_cites_every_page_the_answer_comes_from():
     assert [s["url"] for s in body["cited_sources"]] == ["https://example.com/faq", "https://example.com/application"]
     assert body["cited_sources"][0] == body["primary_source"]
 
-    history = client.get("/api/history").json()["messages"]
-    assert [s["url"] for s in history[-1]["source_links"]] == [
-        "https://example.com/faq", "https://example.com/application"]
 
 
 def test_ask_single_page_answer_has_one_cited_source():
@@ -256,10 +251,6 @@ def test_ask_attachment_passes_the_pdf_text_to_answer_question():
     text = mock_answer.call_args.kwargs["attachment_text"]
     assert "[transcript.pdf]" in text and "final grade 1.7" in text
     assert "[cv.pdf]" in text and "Two years as a translator" in text
-    # the history keeps the file names under the question, never the files' content
-    user_message = client.get("/api/history").json()["messages"][-2]
-    assert user_message["content"] == (
-        "Can I apply with this degree?\n\U0001F4CE transcript.pdf\n\U0001F4CE cv.pdf")
 
 
 def test_ask_attachment_rejects_a_non_pdf_with_the_reason():
@@ -296,3 +287,15 @@ def test_ask_without_attachment_has_no_attachments_used():
          patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
         body = client.post("/api/ask", json={"query": "What is the answer?"}).json()
     assert body["attachments_used"] == []
+
+
+def test_nothing_is_stored_and_there_is_no_history_api():
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
+         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
+        response = client.post("/api/ask", json={"query": "What is the answer?"})
+    assert response.status_code == 200
+    assert "set-cookie" not in response.headers          # no device or session id any more
+    for path in ("/api/history", "/api/sessions"):
+        assert client.get(path).status_code == 404

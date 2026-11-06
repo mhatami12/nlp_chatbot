@@ -118,7 +118,7 @@ vLLM server, and the embedding model and the reranker run in the container on CP
    docker compose logs -f
    ```
 
-The app listens on port 8000. Chat history, logs and the downloaded models are kept in `./var`,
+The app listens on port 8000. Logs and the downloaded models are kept in `./var`,
 so they survive rebuilding the image.
 
 ## Configuration
