@@ -12,11 +12,6 @@ class Settings(BaseSettings):
     web_fetch_timeout: float = 30.0
     crawl_max_depth: int = 2
     crawl_allowed_domains: list[str] = ["uni-trier.de"]
-    # Branches reachable from our seed pages within crawl_max_depth hops that belong to
-    # unrelated faculties/departments (confirmed via investigation: Fachbereich V is
-    # Regional- und Umweltwissenschaften, not the NLP program's Fachbereich II; the
-    # abteilung-i/-iii pages are finance/HR admin content). Crawled anyway because the
-    # crawler follows every internal link, not just NLP-program-relevant ones.
     crawl_excluded_urls: list[str] = [
         "/fachbereiche-faecher/fachbereich-v/",
         "/verwaltung/abteilung-iii-personal/",
@@ -24,8 +19,6 @@ class Settings(BaseSettings):
     ]
     crawl_max_pages: int = 200
     collection_name: str = "chroma_db"
-    # The shared ChromaDB server and the vLLM server: required, no defaults (set in .env,
-    # never in git). The app has no local fallback for either and refuses to start without them.
     chroma_host: str
     chroma_port: int
     chroma_ssl: bool
@@ -53,7 +46,6 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_backup_days: int = 14
     cache_dir: Path = BASE_DIR / ".cache"
-    chat_history_db_path: Path = BASE_DIR / "chat_history.db"
 
     model_config = {
         "env_prefix": "CHATBOT_",

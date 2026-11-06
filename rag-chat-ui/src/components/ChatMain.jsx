@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Menu, Paperclip, X } from 'lucide-react';
+import { Paperclip, Plus, X } from 'lucide-react';
 import MessageText from './MessageText';
 
-function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) {
+function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('idle'); // idle | loading | result | error
   const [error, setError] = useState('');
@@ -17,25 +17,25 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
   // scrolled up to reread earlier messages doesn't get yanked back down.
   const isPinnedToBottomRef = useRef(true);
   const isEmpty = messages.length === 0;
-  // Always-fresh mirror of activeSessionId for use inside async callbacks -
-  // see submitQuestion, which captures the session a question was asked in
+  // Always-fresh mirror of conversationId for use inside async callbacks -
+  // see submitQuestion, which captures the conversation a question was asked in
   // and compares against this ref once the answer comes back.
-  const activeSessionIdRef = useRef(activeSessionId);
-  activeSessionIdRef.current = activeSessionId;
+  const conversationIdRef = useRef(conversationId);
+  conversationIdRef.current = conversationId;
   const askAbortRef = useRef(null);
 
-  // Switching sessions invalidates whatever /api/ask request was still in
-  // flight for the previous one - cancel it outright and drop back to idle
-  // so the new session's view doesn't inherit a stuck spinner or an error
-  // banner that belongs to a request it never made.
+  // "New chat" invalidates whatever /api/ask request was still in flight for
+  // the previous conversation - cancel it outright and drop back to idle so
+  // the new conversation doesn't inherit a stuck spinner or an error banner
+  // that belongs to a request it never made.
   useEffect(() => {
     askAbortRef.current?.abort();
     setStatus('idle');
     setError('');
-    // A freshly-selected session should start pinned, regardless of where
-    // the previous session's thread happened to be scrolled.
+    // A new conversation starts pinned, regardless of where the previous
+    // thread happened to be scrolled.
     isPinnedToBottomRef.current = true;
-  }, [activeSessionId]);
+  }, [conversationId]);
 
   // Suggested questions are grounded in the actual ingested content (see
   // GET /api/suggested-questions); show the hardcoded defaults immediately
@@ -100,18 +100,17 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
     const question = rawQuestion.trim();
     if (!question || status === 'loading') return;
 
-    // Capture which session this question belongs to - if the user switches
-    // sessions before the answer comes back, activeSessionIdRef will have
-    // moved on and we know to drop the response instead of appending it to
-    // whatever session happens to be showing by then.
-    const sessionAtSubmit = activeSessionIdRef.current;
+    // Capture which conversation this question belongs to - if the user clicks
+    // "New chat" before the answer comes back, conversationIdRef will have moved
+    // on and we know to drop the response instead of showing it in the new one.
+    const conversationAtSubmit = conversationIdRef.current;
 
     // Asking a question is a deliberate call-to-action - resume following
     // the bottom even if the user had scrolled up, so the loading state and
     // incoming answer are immediately visible.
     isPinnedToBottomRef.current = true;
     const files = attachments;
-    // the file names are shown under the question, the same way the history shows them
+    // the file names are shown under the question
     const userText = [question, ...files.map((f) => `\u{1F4CE} ${f.name}`)].join('\n');
     setMessages((prev) => [...prev, { role: 'user', text: userText }]);
     setQuery('');
@@ -155,11 +154,9 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
 
       const data = await res.json();
 
-      if (activeSessionIdRef.current !== sessionAtSubmit) {
-        // Superseded by a session switch. The answer was already persisted
-        // server-side under the original session (see chat.py's api_ask),
-        // so it'll show up naturally if the user switches back - nothing
-        // to do here but avoid leaking it into the session now showing.
+      if (conversationIdRef.current !== conversationAtSubmit) {
+        // "New chat" was clicked meanwhile: the answer belongs to the old
+        // conversation, so it must not show up in the new one.
         return;
       }
 
@@ -168,8 +165,8 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
       setMessages((prev) => [...prev, { role: 'assistant', text: data.answer, sources }]);
       setStatus('result');
     } catch (err) {
-      if (err.name === 'AbortError') return; // cancelled by a session switch or a newer question
-      if (activeSessionIdRef.current !== sessionAtSubmit) return;
+      if (err.name === 'AbortError') return; // cancelled by "New chat" or a newer question
+      if (conversationIdRef.current !== conversationAtSubmit) return;
       setError(err.cause || t.errorMessage);
       setStatus('error');
     }
@@ -206,9 +203,12 @@ function ChatMain({ t, messages, setMessages, activeSessionId, onOpenSidebar }) 
 
   return (
     <main className={`main${isEmpty ? '' : ' chat-active'}`}>
-      <button className="hamburger-btn" onClick={onOpenSidebar} aria-label={t.openMenu}>
-        <Menu size={20} />
-      </button>
+      {!isEmpty && (
+        <button type="button" className="new-chat-btn" onClick={onNewChat}>
+          <Plus size={16} aria-hidden="true" />
+          <span>{t.newChat}</span>
+        </button>
+      )}
 
       {isEmpty && (
         <>

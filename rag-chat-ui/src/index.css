@@ -25,162 +25,27 @@ body {
   height: 100vh;
 }
 
-.sidebar {
-  width: 260px;
-  flex-shrink: 0;
-  background: var(--mist);
-  border-right: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  padding: 20px 16px;
-  position: relative;
-}
-
-.sidebar-close-btn {
-  display: none;
-}
-
-.sidebar-backdrop {
-  display: none;
-}
-
-.hamburger-btn {
-  display: none;
-}
-
-.new-chat {
+/* "New chat": clears the conversation (shown once there is one) */
+.new-chat-btn {
+  position: absolute;
+  top: 20px;
+  left: 24px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  background: var(--uni-blue);
-  color: #fff;
-  border: none;
-  padding: 10px 14px;
+  gap: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding: 8px 12px;
   border-radius: 8px;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  margin-top: 16px;
-  margin-bottom: 22px;
+  z-index: 5;
 }
-.new-chat:hover {
-  background: var(--uni-blue-dark);
-}
-
-.section-label {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  color: var(--muted);
-  margin-bottom: 10px;
-}
-.history {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-.history-entry {
-  display: flex;
-  flex-direction: column;
-}
-.history-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 9px 10px;
-  border-radius: 6px;
-  font-size: 13px;
-  cursor: pointer;
-}
-.history-item.active {
-  background: var(--paper);
-  border: 1px solid var(--line);
-}
-.history-item:not(.active) {
-  opacity: 0.75;
-}
-.history-item:hover {
-  background: var(--paper);
-}
-.history-item-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.history-delete-btn {
-  display: none;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  padding: 4px;
-  border-radius: 4px;
-}
-.history-item:hover .history-delete-btn {
-  display: flex;
-}
-/* Touch devices have no :hover - reveal the delete button unconditionally
-   so it isn't hidden and unreachable on phones/tablets. */
-@media (hover: none) {
-  .history-delete-btn {
-    display: flex;
-  }
-}
-.history-delete-btn:hover {
-  background: var(--line);
-  color: #b3261e;
-}
-.history-confirm {
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: 8px;
-  cursor: default;
-  background: var(--paper);
-  border: 1px solid var(--line);
-}
-.confirm-text {
-  font-size: 12.5px;
-  color: var(--ink);
-}
-.confirm-actions {
-  display: flex;
-  gap: 6px;
-}
-.confirm-btn {
-  flex: 1;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 5px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: var(--paper);
-  cursor: pointer;
-}
-.confirm-btn:not(.confirm-btn-danger):hover {
+.new-chat-btn:hover {
   background: var(--mist);
-}
-.confirm-btn-danger {
-  background: #b3261e;
-  border-color: #b3261e;
-  color: #fff;
-}
-.confirm-btn-danger:hover {
-  background: #8f1e17;
-}
-.history-item-error {
-  font-size: 11px;
-  color: #b3261e;
-  padding: 2px 10px 6px;
+  color: var(--uni-blue);
 }
 
 .main {
@@ -194,6 +59,8 @@ body {
 }
 .main.chat-active {
   justify-content: flex-start;
+  /* room for the "New chat" button above the thread */
+  padding-top: 72px;
 }
 .headline {
   font-size: 26px;
@@ -442,94 +309,13 @@ body {
   color: var(--uni-blue);
 }
 
-/* Tablet and below: the sidebar leaves the flex flow and becomes an
-   off-canvas drawer (fixed, translated out of view, revealed by adding
-   .open) instead of just disappearing - the hamburger button + backdrop
-   are how it gets opened/closed again. */
 @media (max-width: 768px) {
-  .sidebar {
-    position: fixed;
-    top: 0;
-    left: 0;
-    height: 100vh;
-    width: min(280px, 84vw);
-    transform: translateX(-100%);
-    transition: transform 0.25s ease;
-    z-index: 100;
-    box-shadow: 2px 0 16px rgba(0, 0, 0, 0.15);
-  }
-  .sidebar.open {
-    transform: translateX(0);
-  }
-  .sidebar-close-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    position: absolute;
-    top: 12px;
-    right: 12px;
-    width: 40px;
-    height: 40px;
-    border: none;
-    background: transparent;
-    border-radius: 8px;
-    color: var(--muted);
-    cursor: pointer;
-  }
-  .sidebar-close-btn:hover {
-    background: var(--paper);
-  }
-  .sidebar-backdrop {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: rgba(15, 23, 31, 0.4);
-    z-index: 90;
-  }
-  .hamburger-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    position: absolute;
-    top: 20px;
-    left: 24px;
-    width: 44px;
-    height: 44px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--paper);
-    color: var(--ink);
-    cursor: pointer;
-    z-index: 5;
-  }
-  .hamburger-btn:hover {
-    background: var(--mist);
-  }
-
-  /* First message bubble would otherwise render right under the
-     hamburger button once the sidebar is off-canvas and the thread fills
-     the full width. */
-  .main.chat-active {
-    padding-top: 76px;
-  }
-
   /* iOS Safari zooms the page on focusing an <16px input; everything below
      bumps to a ~44px minimum tap target per Apple/Google guidance. */
   .search-bar input {
     font-size: 16px;
   }
-  .new-chat {
-    min-height: 44px;
-  }
-  .history-item {
-    min-height: 44px;
-    padding: 12px 10px;
-  }
-  .history-delete-btn {
-    width: 34px;
-    height: 34px;
-  }
-  .confirm-btn {
+  .new-chat-btn {
     min-height: 44px;
   }
   .chip {
@@ -541,12 +327,6 @@ body {
   .send-btn {
     width: 44px;
     height: 44px;
-  }
-}
-
-@media (min-width: 769px) {
-  .sidebar-backdrop {
-    display: none;
   }
 }
 
@@ -577,14 +357,9 @@ body {
   .chip {
     font-size: 12px;
   }
-  .hamburger-btn {
+  .new-chat-btn {
     top: 12px;
     left: 12px;
-    width: 40px;
-    height: 40px;
-  }
-  .sidebar {
-    width: 84vw;
   }
   .message {
     max-width: 90%;
