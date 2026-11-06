@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     max_retrieval_distance: float = 0.45
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     rerank_candidate_pool_size: int = 25
+    reranker_max_length: int | None = None
     multipart_k_per_subquestion: int = 3
     multipart_max_subquestions: int = 10
     max_attachments: int = 3
