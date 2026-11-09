@@ -279,6 +279,7 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
         </button>
         <input
           type="text"
+          maxLength={5000}
           placeholder={t.inputPlaceholder}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
