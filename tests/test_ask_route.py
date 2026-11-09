@@ -371,4 +371,20 @@ def test_attachment_query_longer_than_5000_chars_is_rejected():
 
 def test_sanitized_empty_query_is_rejected():
     response = TestClient(app).post("/api/ask", json={"query": "<script>ignored</script>"})
-    assert response.status_code == 400
+    assert response.status_code == 422
+
+
+def test_a_question_without_words_never_reaches_retrieval():
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection") as collection, \
+         patch("src.api.routes.ask.answer_question") as answer:
+        response = client.post("/api/ask", json={"query": "^^^^.--^-----"})
+        attachment = client.post("/api/ask/attachment", data={"query": "^^^^.--^-----"},
+                                 files=[("files", ("a.pdf", b"%PDF-1.4", "application/pdf"))])
+    # rejected by the schema (422), before the endpoint runs
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["msg"] == "Please write your question in words."
+    assert attachment.status_code == 422
+    assert attachment.json()["detail"][0]["msg"] == "Please write your question in words."
+    collection.assert_not_called()
+    answer.assert_not_called()

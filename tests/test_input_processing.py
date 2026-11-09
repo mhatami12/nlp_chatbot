@@ -20,3 +20,25 @@ def test_urls_are_never_fetched(monkeypatch):
 
     monkeypatch.setattr(requests, "get", fail)
     assert ip.sanitize_query("deadline? https://example.com/info") == "deadline? https://example.com/info"
+
+
+def test_questions_without_words_are_meaningless():
+    for raw in ["^^^^.--^-----", ("^^^^.--^-----" * 400)[:5000], "???", "123 456", ".... ---- !!!! a"]:
+        cleaned = ip.sanitize_query(raw)
+        assert not cleaned or ip.meaningless_reason(cleaned) == ip.NOT_A_QUESTION, raw
+
+
+def test_the_same_word_over_and_over_is_meaningless():
+    assert ip.meaningless_reason(" ".join(["hello"] * 60)) is not None
+
+
+def test_real_questions_are_not_rejected():
+    for question in [
+        "How can I apply?",
+        "ECTS?",
+        "How many credits is MA2NLP2001?",
+        "Is this page still valid? https://www.uni-trier.de/en/studies/application-admission/faq?id=18269",
+        "Wann beginnt das Wintersemester für Masterstudierende?",
+        "My GPA is 3.4 out of 4.0, what is it in the German system?",
+    ]:
+        assert ip.meaningless_reason(ip.sanitize_query(question)) is None, question

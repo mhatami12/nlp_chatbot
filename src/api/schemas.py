@@ -1,13 +1,32 @@
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, Field
+from pydantic_core import PydanticCustomError
 
 from src.config import settings
+from src.services.input_processing import meaningless_reason, sanitize_query
 
 
 MAX_QUERY_CHARS = 5000
 
 
+def clean_question(value: str) -> str:
+    
+    cleaned = sanitize_query(value)
+    if not cleaned:
+        raise PydanticCustomError("empty_question", "The question is empty after removing special characters.")
+    reason = meaningless_reason(cleaned)
+    if reason:
+        raise PydanticCustomError("not_a_question", reason)
+    return cleaned
+
+
+# the length is checked on the raw input, the content after sanitizing
+Question = Annotated[str, Field(min_length=1, max_length=MAX_QUERY_CHARS), AfterValidator(clean_question)]
+
+
 class AskRequest(BaseModel):
-    query: str = Field(..., min_length=1, max_length=MAX_QUERY_CHARS)
+    query: Question
     k: int = Field(default_factory=lambda: settings.default_k, ge=1, le=20)
     use_category_filter: bool = Field(default=True, description="Use category-aware retrieval")
 
