@@ -1,7 +1,31 @@
 from unittest.mock import patch
 
+from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
+
 from src.ingestion import ingestion
 from src.ingestion.web_loader import SourceConfig
+
+
+class DeterministicEmbeddingFunction(EmbeddingFunction[Documents]):
+    def __init__(self) -> None:
+        pass
+
+    def __call__(self, input: Documents) -> Embeddings:
+        return [
+            [float(len(text)), float(sum(ord(char) for char in text) % 1000)]
+            for text in input
+        ]
+
+    @staticmethod
+    def name() -> str:
+        return "test"
+
+    @staticmethod
+    def build_from_config(_config: dict) -> "DeterministicEmbeddingFunction":
+        return DeterministicEmbeddingFunction()
+
+    def get_config(self) -> dict:
+        return {}
 
 
 class FakeCollection:
@@ -93,8 +117,6 @@ def test_chunk_text_preserves_paragraph_starts():
 
 
 def test_run_ingestion_end_to_end_with_real_chroma(tmp_path, monkeypatch):
-    from src.vectordb.chroma_client import get_embedding_function
-
     import chromadb
 
     monkeypatch.setattr(ingestion.settings, "data_sources_file", tmp_path / "missing.yaml")
@@ -106,7 +128,7 @@ def test_run_ingestion_end_to_end_with_real_chroma(tmp_path, monkeypatch):
     collection = client.get_or_create_collection(
         name="test",
         metadata={"hnsw:space": "cosine"},
-        embedding_function=get_embedding_function(),
+        embedding_function=DeterministicEmbeddingFunction(),
     )
 
     result = ingestion.run_ingestion(collection, data_dir)
@@ -120,15 +142,13 @@ def test_run_ingestion_end_to_end_with_real_chroma(tmp_path, monkeypatch):
 
 
 def test_ingest_documents_adds_combined_fee_facts_chunk_when_both_pages_present(tmp_path):
-    from src.vectordb.chroma_client import get_embedding_function
-
     import chromadb
 
     client = chromadb.PersistentClient(path=str(tmp_path / "chroma_db"))
     collection = client.get_or_create_collection(
         name="test",
         metadata={"hnsw:space": "cosine"},
-        embedding_function=get_embedding_function(),
+        embedding_function=DeterministicEmbeddingFunction(),
     )
 
     documents = [
@@ -179,15 +199,13 @@ def test_ingest_documents_adds_combined_fee_facts_chunk_when_both_pages_present(
 
 
 def test_ingest_documents_does_not_synthesize_fee_facts_when_only_one_page_present(tmp_path):
-    from src.vectordb.chroma_client import get_embedding_function
-
     import chromadb
 
     client = chromadb.PersistentClient(path=str(tmp_path / "chroma_db"))
     collection = client.get_or_create_collection(
         name="test",
         metadata={"hnsw:space": "cosine"},
-        embedding_function=get_embedding_function(),
+        embedding_function=DeterministicEmbeddingFunction(),
     )
 
     documents = [
@@ -210,15 +228,13 @@ def test_ingest_documents_does_not_synthesize_fee_facts_when_only_one_page_prese
 
 
 def test_ingest_documents_does_not_synthesize_fact_chunk_for_unrelated_page(tmp_path):
-    from src.vectordb.chroma_client import get_embedding_function
-
     import chromadb
 
     client = chromadb.PersistentClient(path=str(tmp_path / "chroma_db"))
     collection = client.get_or_create_collection(
         name="test",
         metadata={"hnsw:space": "cosine"},
-        embedding_function=get_embedding_function(),
+        embedding_function=DeterministicEmbeddingFunction(),
     )
 
     documents = [
