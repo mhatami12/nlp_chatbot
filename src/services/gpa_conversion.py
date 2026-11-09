@@ -126,7 +126,7 @@ def try_answer_gpa_conversion(question: str) -> str | None:
     German GPA = 1 + 3 * (max_grade - achieved_grade) / (max_grade - minimum_passing_grade)
     """
     if not _is_gpa_conversion_request(question):
-        return None
+        return _try_answer_nlp_eligibility(question)
 
     grade_and_scale = _extract_grade_and_scale(question)
     if grade_and_scale is None:
@@ -200,3 +200,151 @@ def try_answer_gpa_conversion(question: str) -> str | None:
         answer += " Your original GPA is below the stated passing threshold, so this should be treated as a non-passing equivalent."
 
     return answer
+
+
+_ELIGIBILITY_INTENT_PATTERN = re.compile(
+    r"\b(can i|could i|am i|eligible|eligibility|qualif\w*|admit\w*|admission|accept\w*|apply|"
+    r"enough|good enough|chance|possible|allowed)\b",
+    re.IGNORECASE,
+)
+_NLP_PROGRAMME_PATTERN = re.compile(r"\bnlp\b|natural language processing", re.IGNORECASE)
+_COMPUTATIONAL_LINGUISTICS_PATTERN = re.compile(r"computational\s+linguistics", re.IGNORECASE)
+_LINGUISTICS_MEDIA_PATTERN = re.compile(r"linguistic|\bmedia\b|communication", re.IGNORECASE)
+_COMPUTER_SCIENCE_PATTERN = re.compile(r"computer\s+science|informatics|\bcs\b", re.IGNORECASE)
+
+# Minimum German grade for the MSc NLP, by Bachelor's subject (programme prerequisites page
+# and examination regulations, section 2 "Zugangsvoraussetzungen").
+_NLP_MIN_GERMAN_GRADE = {
+    "computational linguistics": 2.5,
+    "linguistics, communication or media science": 2.3,
+    "computer science": 2.3,
+}
+_NLP_EXTRA_CREDITS = {
+    "computational linguistics": "",
+    "linguistics, communication or media science": " and at least 20 credits in computer science classes",
+    "computer science": " and at least 20 credits in linguistics, media or communication science classes",
+}
+_CANDIDATE_SCALES = [4.0, 5.0, 10.0]
+
+
+def _plausible_scale(grade: float, max_grade: float) -> bool:
+    return 0 < max_grade <= 100 and 0 <= grade <= max_grade
+
+
+def _bachelor_subject(question: str) -> str | None:
+    if _COMPUTATIONAL_LINGUISTICS_PATTERN.search(question):
+        return "computational linguistics"
+    if _COMPUTER_SCIENCE_PATTERN.search(question):
+        return "computer science"
+    if _LINGUISTICS_MEDIA_PATTERN.search(question):
+        return "linguistics, communication or media science"
+    return None
+
+
+def _requirement_text(subject: str | None) -> str:
+    if subject is not None:
+        minimum = _NLP_MIN_GERMAN_GRADE[subject]
+        return (
+            f"For the MSc NLP, a Bachelor's in {subject} needs a minimum German grade of "
+            f"{minimum}{_NLP_EXTRA_CREDITS[subject]}."
+        )
+    return (
+        "For the MSc NLP, the minimum German grade is 2.5 for computational linguistics and "
+        "2.3 for linguistics/media/communication science (with at least 20 credits in computer "
+        "science) or computer science (with at least 20 credits in linguistics, media or "
+        "communication science)."
+    )
+
+
+def _verdict(german_grade: float, subject: str | None) -> str:
+    if subject is not None:
+        minimum = _NLP_MIN_GERMAN_GRADE[subject]
+        if german_grade <= minimum:
+            return f"{german_grade:.2f} meets the minimum grade of {minimum} (a lower German grade is better)."
+        return f"{german_grade:.2f} is worse than the minimum grade of {minimum} (a lower German grade is better)."
+    if german_grade <= 2.3:
+        return f"{german_grade:.2f} meets the minimum grade for every accepted degree subject."
+    if german_grade <= 2.5:
+        return f"{german_grade:.2f} meets the minimum only for a computational linguistics degree (2.5)."
+    return f"{german_grade:.2f} is worse than the highest allowed minimum grade (2.5)."
+
+
+_ELIGIBILITY_FOOTER = (
+    "This only covers the grade requirement. The examination board makes the final admission "
+    "decision, and the other prerequisites (credits, English proof, deadlines) apply too."
+)
+
+
+def _try_answer_nlp_eligibility(question: str) -> str | None:
+    """A grade-based eligibility question for the MSc NLP: the grading scale decides the answer,
+    so ask for it when it is missing, otherwise convert the grade to the German scale and
+    compare it with the programme's minimum grade."""
+    if not (_NLP_PROGRAMME_PATTERN.search(question) and _ELIGIBILITY_INTENT_PATTERN.search(question)):
+        return None
+
+    grade_and_scale = _extract_grade_and_scale(question)
+    if grade_and_scale is not None and not _plausible_scale(*grade_and_scale):
+        grade_and_scale = None
+    grade = grade_and_scale[0] if grade_and_scale else _extract_standalone_grade(question)
+    if grade is None:
+        return None
+
+    subject = _bachelor_subject(question)
+    requirement = _requirement_text(subject)
+
+    if grade_and_scale is not None:
+        achieved, max_grade = grade_and_scale
+        min_pass = _extract_pass_grade(question)
+        assumed = min_pass is None
+        if assumed:
+            min_pass = max_grade / 2
+        german = _convert_to_german_gpa(achieved, max_grade, min_pass)
+        if german is None:
+            return None
+        answer = (
+            f"{requirement}\n"
+            f"Your {achieved:g}/{max_grade:g} converts to a German grade of about {german:.2f} "
+            "(modified Bavarian formula"
+            + (", assuming the minimum passing grade is 50% of the scale" if assumed else "")
+            + f"). {_verdict(german, subject)}"
+        )
+        if achieved < min_pass:
+            answer += " Note that your grade is below the passing threshold of that scale."
+        return f"{answer}\n{_ELIGIBILITY_FOOTER}"
+
+    if _GERMAN_REQUEST_PATTERN.search(question):
+        if grade < 1.0 or grade > 4.0:
+            return (
+                "German grades range from 1.0 (best) to 4.0 (lowest pass), so "
+                f"{grade:g} is not a German grade. Please tell me your grading scale as "
+                "'<grade>/<max>'."
+            )
+        return f"{requirement}\nYou gave a German grade: {_verdict(grade, subject)}\n{_ELIGIBILITY_FOOTER}"
+
+    lines = [
+        f"A GPA of {grade:g} means different things in different grading systems, and Trier "
+        "University uses the German scale (1.0 = best, 4.0 = lowest pass). "
+        "Which scale is your grade on?",
+        requirement,
+        f"If {grade:g} is already a German grade: {_verdict(grade, subject)}",
+    ]
+    for scale in _CANDIDATE_SCALES:
+        if grade > scale:
+            continue
+        german = _convert_to_german_gpa(grade, scale)
+        if german is None:
+            continue
+        if grade < scale / 2:
+            lines.append(f"If it is on a {scale:g} scale: it would be below the usual passing grade of {scale / 2:g}.")
+        else:
+            lines.append(
+                f"If it is on a {scale:g} scale: about {german:.2f} in the German system "
+                f"(assuming the minimum passing grade is {scale / 2:g}). {_verdict(german, subject)}"
+            )
+    lines.append(
+        "Please reply with your grade and scale, for example '2.9/4.0' (and the minimum passing "
+        "grade of your university if you know it)."
+        + ("" if subject else " Also tell me your Bachelor's subject.")
+    )
+    lines.append(_ELIGIBILITY_FOOTER)
+    return "\n".join(lines)
