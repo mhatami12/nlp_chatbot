@@ -17,6 +17,7 @@ click==8.4.2
 cryptography==50.0.1
 cymem==2.0.13
 durationpy==0.10
+https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 fastapi==0.139.0
 filelock==3.29.5
 flatbuffers==25.12.19
