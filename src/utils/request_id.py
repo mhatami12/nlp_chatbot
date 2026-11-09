@@ -1,11 +1,3 @@
-"""A short id for every HTTP request, so all log lines of one request can be found with one
-grep:   docker compose logs chatbot | grep <id>
-
-RequestIdMiddleware takes the id from an incoming X-Request-ID header (e.g. set by a reverse
-proxy) or creates a new one, keeps it in a context variable for the whole request (also in the
-threadpool where FastAPI runs the sync endpoints), and returns it in the X-Request-ID response
-header. RequestIdFilter puts it into every log record as %(request_id)s ("-" outside a request).
-"""
 import contextvars
 import logging
 import re
