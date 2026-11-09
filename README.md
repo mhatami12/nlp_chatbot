@@ -95,7 +95,6 @@ so `scripts/ingest_manual_qa.py` must be run again afterwards.
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 ```
 
 Create `.env` in the project root (it is in `.gitignore`, never commit it):
@@ -118,10 +117,12 @@ cd rag-chat-ui && npm install && npm run build && cd ..
 Run:
 
 ```bash
-uvicorn main:app --reload
+./start.sh --reload
 ```
 
-Open `http://127.0.0.1:8000/`. The API docs (Swagger UI) are at `http://127.0.0.1:8000/docs`.
+The script checks that the frontend has been built and supports `HOST` and `PORT` environment
+variables. Open `http://127.0.0.1:8000/`. The API docs (Swagger UI) are at
+`http://127.0.0.1:8000/docs`.
 
 ## Running with Docker
 
