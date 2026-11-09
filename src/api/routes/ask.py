@@ -4,8 +4,9 @@ import time
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
-from src.api.schemas import AskRequest, AskResponse, PrimarySource
+from src.api.schemas import MAX_QUERY_CHARS, AskRequest, AskResponse, PrimarySource
 from src.config import settings
+from src.services.input_processing import sanitize_query
 from src.ingestion.ingestion import ensure_ingested
 from src.retrieval.multipart import (
     MAX_SOURCE_LINKS,
@@ -145,6 +146,9 @@ def _answer(
     """The answer to one question (POST /ask and POST /ask/attachment). Nothing is stored.
     attachment_text: text of the attached PDFs, used in the answer prompts only."""
     request_started = time.monotonic()
+    query = sanitize_query(query)
+    if not query:
+        raise HTTPException(status_code=400, detail="The question is empty after removing special characters.")
     collection = get_collection()
 
     gpa_answer = try_answer_gpa_conversion(query)
@@ -220,7 +224,7 @@ def ask(request: AskRequest) -> AskResponse:
 
 @router.post("/ask/attachment", response_model=AskResponse)
 def ask_with_attachment(
-    query: str = Form(..., min_length=1),
+    query: str = Form(..., min_length=1, max_length=MAX_QUERY_CHARS),
     k: int = Form(default=settings.default_k, ge=1, le=20),
     files: list[UploadFile] = File(...),
 ) -> AskResponse:

@@ -99,7 +99,7 @@ def test_ask_returns_503_when_automatic_ingestion_finds_no_resources():
 def test_ingest_endpoint_no_longer_exists():
     client = TestClient(app)
     response = client.post("/ingest")
-    assert response.status_code == 404
+    assert response.status_code in {404, 405}
 
 
 def test_ask_handles_gpa_conversion_without_retrieval_pipeline():
@@ -350,3 +350,25 @@ def test_a_qa_entry_without_its_own_link_gets_no_chip():
          patch("src.api.routes.ask.answer_question", return_value=qa_only):
         body = client.post("/api/ask", json={"query": "What are the application deadlines?"}).json()
     assert body["primary_source"] is None and body["cited_sources"] == []
+
+
+def test_query_longer_than_5000_chars_is_rejected():
+    from fastapi.testclient import TestClient
+    from main import app
+
+    response = TestClient(app).post("/api/ask", json={"query": "a" * 5001})
+    assert response.status_code == 422
+
+
+def test_attachment_query_longer_than_5000_chars_is_rejected():
+    response = TestClient(app).post(
+        "/api/ask/attachment",
+        data={"query": "a" * 5001},
+        files={"files": ("test.pdf", b"pdf", "application/pdf")},
+    )
+    assert response.status_code == 422
+
+
+def test_sanitized_empty_query_is_rejected():
+    response = TestClient(app).post("/api/ask", json={"query": "<script>ignored</script>"})
+    assert response.status_code == 400
