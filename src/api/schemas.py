@@ -11,10 +11,7 @@ MAX_QUERY_CHARS = 5000
 
 
 def clean_question(value: str) -> str:
-    """Validator of every question: the sanitized text, or a validation error if nothing
-    answerable is left (empty, only symbols, the same word over and over). FastAPI checks it
-    while reading the request, so an invalid question gets a 422 before the endpoint runs:
-    no retrieval, no model call, no PDF parsing."""
+    
     cleaned = sanitize_query(value)
     if not cleaned:
         raise PydanticCustomError("empty_question", "The question is empty after removing special characters.")

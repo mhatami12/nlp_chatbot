@@ -53,8 +53,7 @@ _APPLY_FOR_PROGRAMME = re.compile(
 
 
 def without_programme_name(query: str) -> str:
-    """The question without the programme name after "apply" (see _APPLY_FOR_PROGRAMME),
-    unchanged if it has none."""
+
     if not _APPLY_FOR_PROGRAMME.search(query):
         return query
     return re.sub(r"\s+([?.!,])", r"\1", _APPLY_FOR_PROGRAMME.sub(r"\1", query)).strip()
@@ -121,8 +120,6 @@ def _select_primary_source(result, question: str) -> PrimarySource | None:
 
 
 def _select_cited_sources(result, primary: PrimarySource | None) -> list[PrimarySource]:
-    """Every page the answer is drawn from: primary first, then each further page that one
-    sentence of the answer comes from (see multipart.source_urls). Empty without a primary."""
     if primary is None:
         return []
     cited = [primary]
@@ -143,8 +140,6 @@ def _answer(
     query: str, k: int,
     attachment_text: str | None = None, attachment_names: list[str] = (),
 ) -> AskResponse:
-    """The answer to one question (POST /ask and POST /ask/attachment). Nothing is stored.
-    attachment_text: text of the attached PDFs, used in the answer prompts only."""
     request_started = time.monotonic()
     collection = get_collection()
 

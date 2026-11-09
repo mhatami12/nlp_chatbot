@@ -18,8 +18,7 @@ def _clean_segment(text: str) -> str:
 
 
 def sanitize_query(text: str) -> str:
-    """The question without HTML tags, control characters, symbols and special characters.
-    URLs are kept as plain text; they are never fetched."""
+
     parts = []
     position = 0
     for match in URL_PATTERN.finditer(text):
@@ -45,8 +44,7 @@ NOT_A_QUESTION = "Please write your question in words."
 
 
 def meaningless_reason(text: str) -> str | None:
-    """Why the (sanitized) question cannot be answered, or None if it can. Checked before
-    any retrieval or model call, so such a request never reaches ChromaDB or vLLM."""
+
     visible = re.sub(r"\s", "", text)
     if not visible or not _WORD.search(text):
         return NOT_A_QUESTION
