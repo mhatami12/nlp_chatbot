@@ -1,116 +1,134 @@
 # NLP Chatbot
 
-A retrieval-augmented generation (RAG) chatbot API. It crawls the configured University of Trier
-pages into a local [ChromaDB](https://www.trychroma.com/) vector store, retrieves the most
-relevant chunks for a question, and generates an answer with a local
-[Hugging Face Transformers](https://huggingface.co/docs/transformers/en/model_doc/qwen2) instruct
-causal LM (default: `Qwen/Qwen2.5-3B-Instruct`).
+A retrieval-augmented generation (RAG) chatbot that answers students' questions about the
+MSc Natural Language Processing programme at Trier University, using only official university
+sources (web pages, PDFs and curated Q&A entries).
 
 ## Architecture
 
 ```
-question --> /ask --> ensure_ingested() --> [stale/empty?] --> crawl + chunk + embed --> ChromaDB (chroma_db/)
-                            |                                                                 |
-                            +---------------------- already up to date -----------------------+
-                                                          |
-                                                retrieve top-k chunks
-                                                          |
-                                  build prompt --> ModelProvider (HF Qwen2.5) --> answer
+Browser (React UI)
+   |
+   v
+FastAPI app (this repository, Docker container, CPU only)
+   |-- embedding model  BAAI/bge-m3                              (in the app, CPU)
+   |-- reranker         cross-encoder/ms-marco-MiniLM-L-6-v2     (in the app, CPU)
+   |
+   |-- ChromaDB server  shared knowledge base (chunks + bge-m3 vectors)
+   |-- vLLM server      language model (Qwen2.5 instruct), OpenAI-compatible API
 ```
 
-There is no separate ingestion endpoint. Every `POST /ask` call first calls
-`ensure_ingested()` (`app/services/ingestion.py`), which:
+- **Frontend**: React + Vite in `rag-chat-ui/`, built into `static/` and served by FastAPI at `/`.
+- **Backend**: FastAPI (`main.py`, `src/`), served by Uvicorn.
+- **Language model**: runs on the vLLM server and is called over its OpenAI-compatible API
+  (`src/llm/model_provider.py`). No language model runs in this app.
+- **Embedding model and reranker**: run in the app, on CPU by default (`CHATBOT_DEVICE`).
+- **Vector store**: the shared ChromaDB server (`chromadb.HttpClient`). There is no local store,
+  and the same collection is used by every environment (development and server).
+- **Retrieval**: LlamaIndex.
 
-1. Skips ingestion entirely if the collection already has documents in it — so normal requests
-   pay no ingestion cost.
-2. Otherwise crawls the configured seed URLs, chunks and embeds the results, and upserts them
-   into Chroma before the question is answered.
+The app needs both servers: their settings are required and have no defaults (see Configuration).
 
-- **Vector store**: the shared ChromaDB server (`chromadb.HttpClient`, `CHATBOT_CHROMA_HOST` /
-  `_PORT` / `_SSL`, required). There is no local store.
-- **LLM**: a Qwen2.5 instruct model on the vLLM server, called over its OpenAI-compatible API
-  (`src/llm/model_provider.py`, `CHATBOT_LLM_API_BASE` / `_KEY` / `_MODEL`, required). No model
-  is generated with locally; only the embedding model and the reranker run in the app, on CPU.
-- **Web framework**: FastAPI, served by Uvicorn.
-- **UI**: a server-rendered page (`GET /`, Jinja2 template in `app/templates/index.html`) that
-  calls the `/ask` JSON endpoint from the browser — no separate frontend build/framework, and no
-  business logic duplicated in the view.
+## How a question is answered
+
+1. **Retrieval** (`src/retrieval/retrieval.py`): hybrid search over a candidate pool
+   (`CHATBOT_RERANK_CANDIDATE_POOL_SIZE`): vector search with bge-m3 plus keyword search, fused with
+   relative scores (weights 0.8 / 0.2). The CrossEncoder reranks the candidates down to `k`, then
+   a category filter and a distance threshold (`CHATBOT_MAX_RETRIEVAL_DISTANCE`) drop chunks that
+   are not about the question. If nothing is left, the model is not called.
+2. **Multi-part messages** (`src/retrieval/multipart.py`): a message with several questions
+   (numbered items, or sentences ending in "?") is split. Every question gets its own retrieval
+   and its own model call, and the final layout is built in code: *General information* (only
+   facts from the sources about the user's situation), *Regarding ...* group headings, numbered
+   items each with their own source links, and *Next steps*.
+3. **Generation**: the prompt (`src/prompts/prompts.py`) asks the model to answer only from the
+   context, copying facts verbatim, or to reply `NOT_ANSWERED`.
+4. **Grounding check**: every sentence of the answer is checked against its context and dropped if
+   it states a number, ordinal or month that is not in the context, if less than half of its
+   content words are in the context, if it is a question, or if it starts with "Yes"/"No" without
+   such a verdict in the context. If nothing is left, the answer says the sources don't cover the
+   question and gives the Admissions Office e-mail.
+5. **Answer guards**: deterministic fixes after generation (invented fees, ECTS conversions,
+   semester abbreviations, no URLs in the answer text).
+6. **Source links** (`src/api/routes/ask.py`): every page the answer is drawn from is cited (at
+   most 3). A curated Q&A entry is cited by the link written in its own text, or not at all.
+
+Special cases:
+- **GPA conversion** questions are answered by a deterministic formula
+  (`src/services/gpa_conversion.py`), without retrieval.
+- **"How can I apply (for) NLP?"**: when the programme name follows "apply", the question is
+  answered like the general "How can I apply?", and the programme page is added as an extra link.
+- **PDF attachments**: up to `CHATBOT_MAX_ATTACHMENTS` PDFs can be attached to a question. Their
+  text (at most `CHATBOT_ATTACHMENT_MAX_CHARS` per file) is added to the prompt so the model
+  knows the user's situation; retrieval and the grounding check still use only the knowledge
+  base. Files are read in memory and never stored.
+
+Nothing is stored about users: there is no chat history and no cookie.
+
+## Knowledge base
+
+The knowledge base is the shared ChromaDB collection (`CHATBOT_COLLECTION_NAME`).
+
+- `data_sources.yaml` lists the seed pages. The crawler follows their links (also links written
+  in the text) up to `CHATBOT_CRAWL_MAX_DEPTH` hops and `CHATBOT_CRAWL_MAX_PAGES` pages, within
+  `CHATBOT_CRAWL_ALLOWED_DOMAINS`.
+- Web pages are chunked by section, PDFs with pdfplumber (text layer only, no OCR), the exam
+  regulations by § and module.
+- Curated Q&A entries are added separately with `scripts/ingest_manual_qa.py`, and a single new
+  page with `scripts/add_source.py`.
+
+**Warning:** before every question, `ensure_ingested()` (`src/ingestion/ingestion.py`) checks the
+collection. If it is empty, if the chunking strategy changed, or if the categories no longer match
+`data_sources.yaml`, the **whole shared collection is deleted and rebuilt** from the crawled
+sources. The curated Q&A entries and the separately added chunks are not part of that rebuild,
+so `scripts/ingest_manual_qa.py` must be run again afterwards.
 
 ## Requirements
 
-- Python 3.11+
-- No external LLM server needed — the model downloads from the Hugging Face Hub on first use and
-  runs in-process.
+- Python 3.12 or newer (the Docker image uses 3.12)
+- Node.js 22 for building the frontend
+- Network access to the ChromaDB server and the vLLM server
 
-## Setup
+## Setup (development)
 
-1. Create and activate a virtual environment:
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+```
 
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   ```
+Create `.env` in the project root (it is in `.gitignore`, never commit it):
 
-2. Install dependencies:
+```
+CHATBOT_CHROMA_HOST=<host>
+CHATBOT_CHROMA_PORT=<port>
+CHATBOT_CHROMA_SSL=false
+CHATBOT_LLM_API_BASE=http://<host>:<port>/v1
+CHATBOT_LLM_API_KEY=<key>
+CHATBOT_LLM_API_MODEL=<model id, as GET <api base>/models lists it>
+```
 
-   ```bash
-   pip install -r requirements.txt
-   ```
+Build the frontend into `static/`:
 
-3. Optionally add local fallback documents as `.txt` files under `data/` (a few sample FAQ files
-   are already there). These are only used if none of the configured web sources in
-   `data_sources.yaml` can be reached.
+```bash
+cd rag-chat-ui && npm install && npm run build && cd ..
+```
 
-## Running the server
+Run:
 
 ```bash
 uvicorn main:app --reload
 ```
 
-The API is now available at `http://127.0.0.1:8000`. Interactive docs (Swagger UI) are
-auto-generated by FastAPI at `http://127.0.0.1:8000/docs`.
+Open `http://127.0.0.1:8000/`. The API docs (Swagger UI) are at `http://127.0.0.1:8000/docs`.
 
-Open `http://127.0.0.1:8000/` in a browser for the chat UI and ask a question — there's nothing to
-ingest manually. The knowledge base is built automatically on the first question and refreshed
-automatically whenever `data_sources.yaml` or the `CHATBOT_CRAWL_*` settings change. Loading state
-and errors from the underlying API call are shown inline.
+## Running with Docker
 
-Alternatively, call the JSON API directly:
+The Docker setup is meant for a server without a GPU: the image installs the CPU-only build of
+torch, and `docker-compose.yml` sets `CHATBOT_DEVICE=cpu`.
 
-```bash
-curl -X POST http://127.0.0.1:8000/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question": "What are the English proficiency requirements?"}'
-```
-
-The knowledge base lives in the shared ChromaDB server and is used by every environment, so do
-not rebuild it casually.
-
-`data_sources.yaml` supports either plain URL entries or structured entries with explicit category
-hints. Structured entries are preferred when you want better question-to-source matching:
-
-```yaml
-sources:
-  - url: https://www.uni-trier.de/en/studies/application-admission/application-english-taught-master-programmes
-    category: admission
-    label: English-taught master's application
-  - url: https://www.uni-trier.de/en/studium/zielgruppen/studienbewerber/-innen/international-applicants/evaluation-fee-for-international-students
-    category: tuition
-    label: Evaluation fee information
-```
-
-Nested links discovered from those seed pages are crawled too, and the crawler now carries the
-seed category forward as a hint so later retrieval can associate questions with more relevant
-source links.
-
-## Running with Docker (server without a GPU)
-
-The chatbot app (backend and frontend) runs in one container; the answers are generated on the
-vLLM server, and the embedding model and the reranker run in the container on CPU.
-
-1. Create `.env` next to `docker-compose.yml` (never commit it) with the vLLM and ChromaDB
-   settings: `CHATBOT_LLM_API_BASE`, `CHATBOT_LLM_API_KEY`, `CHATBOT_LLM_API_MODEL`,
-   `CHATBOT_CHROMA_HOST`, `CHATBOT_CHROMA_PORT`, `CHATBOT_CHROMA_SSL` (all required).
+1. Put the `.env` described above next to `docker-compose.yml`.
 2. Build and start:
 
    ```bash
@@ -118,144 +136,158 @@ vLLM server, and the embedding model and the reranker run in the container on CP
    docker compose logs -f
    ```
 
-The app listens on port 8000. Logs and the downloaded models are kept in `./var`,
-so they survive rebuilding the image.
+- The frontend is built inside the image, so no `npm` is needed on the server.
+- The app listens on port 8000.
+- Logs and the downloaded models are kept in `./var`, so they survive rebuilding the image.
+- `OMP_NUM_THREADS` / `MKL_NUM_THREADS` in `docker-compose.yml` should match the number of CPU
+  cores of the server.
+- After a code change: `git pull` and `docker compose up -d --build`. After a change of `.env`
+  only: `docker compose up -d`.
 
 ## Configuration
 
-All settings are environment variables prefixed with `CHATBOT_`, defined in `app/config.py`.
+All settings are environment variables prefixed with `CHATBOT_` (or lines in `.env`), defined in
+`src/config.py`. An environment variable overrides `.env`, which overrides the default.
 
-| Variable                    | Default                  | Description                                      |
-|-----------------------------|---------------------------|---------------------------------------------------|
-| `CHATBOT_DATA_DIR`          | `./data`                  | Folder scanned for local `.txt` fallback documents |
-| `CHATBOT_DATA_SOURCES_FILE` | `./data_sources.yaml`     | YAML file listing seed URLs to crawl               |
-| `CHATBOT_CRAWL_MAX_DEPTH`   | `2`                       | Max link hops followed from each seed URL          |
-| `CHATBOT_CRAWL_ALLOWED_DOMAINS` | `["uni-trier.de"]`   | Domains (and subdomains) links are allowed to point to |
-| `CHATBOT_CRAWL_EXCLUDED_URLS` | `[]`                    | URL substrings to skip during crawling             |
-| `CHATBOT_CRAWL_MAX_PAGES`   | `200`                     | Safety cap on total pages visited per crawl         |
-| `CHATBOT_CHROMA_HOST`       | required                  | Host of the shared ChromaDB server                 |
-| `CHATBOT_CHROMA_PORT`       | required                  | Port of the shared ChromaDB server                 |
-| `CHATBOT_CHROMA_SSL`        | required                  | `true` / `false`: HTTPS to the ChromaDB server     |
-| `CHATBOT_CHROMA_API_KEY`    | none                      | Bearer token for the ChromaDB server, if it needs one |
-| `CHATBOT_COLLECTION_NAME`   | `chroma_db`               | Chroma collection name                             |
-| `CHATBOT_CHUNK_SIZE`        | `300`                     | Characters per chunk when splitting documents      |
-| `CHATBOT_CHUNK_OVERLAP`     | `50`                      | Character overlap between consecutive chunks       |
-| `CHATBOT_DEFAULT_K`         | `2`                       | Default number of chunks retrieved per question    |
-| `CHATBOT_LLM_API_BASE`      | required                  | vLLM server, e.g. `http://<host>:<port>/v1`        |
-| `CHATBOT_LLM_API_KEY`       | required                  | API key of the vLLM server                         |
-| `CHATBOT_LLM_API_MODEL`     | required                  | Model id, as `GET <api base>/models` lists it      |
-| `CHATBOT_DEVICE`            | `cpu`                     | Device of the embedding model and the reranker: `cpu` (never takes a GPU), `auto` (picks the least-busy CUDA GPU, then MPS, then CPU), or an explicit `torch` device string such as `cuda:1` or `mps` |
-| `CHATBOT_MAX_NEW_TOKENS`    | `512`                     | Max tokens generated per answer                    |
-| `CHATBOT_REPETITION_PENALTY`| `1.15`                    | Repetition penalty applied during generation       |
-| `CHATBOT_GENERATION_TIMEOUT_S` | `90.0`                 | Soft generation time cap (seconds) so a stuck request can't hang forever |
+| Variable | Default | Description |
+|---|---|---|
+| `CHATBOT_LLM_API_BASE` | required | vLLM server, e.g. `http://<host>:<port>/v1` |
+| `CHATBOT_LLM_API_KEY` | required | API key of the vLLM server |
+| `CHATBOT_LLM_API_MODEL` | required | Model id, as `GET <api base>/models` lists it |
+| `CHATBOT_CHROMA_HOST` | required | Host of the shared ChromaDB server |
+| `CHATBOT_CHROMA_PORT` | required | Port of the shared ChromaDB server |
+| `CHATBOT_CHROMA_SSL` | required | `true` / `false`: HTTPS to the ChromaDB server |
+| `CHATBOT_CHROMA_API_KEY` | none | Bearer token for the ChromaDB server, if it needs one |
+| `CHATBOT_COLLECTION_NAME` | `chroma_db` | ChromaDB collection |
+| `CHATBOT_DEVICE` | `cpu` | Device of the embedding model and the reranker: `cpu`, `auto` (least busy CUDA GPU, then MPS, then CPU), or a torch device such as `cuda:1` or `mps` |
+| `CHATBOT_CHROMA_EMBEDDING_DEVICE` | `cpu` | Device of the bge-m3 copy used for ingestion (loaded only when documents are embedded) |
+| `CHATBOT_DEFAULT_K` | `4` | Chunks per question after reranking |
+| `CHATBOT_RERANKER_MODEL` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | CrossEncoder used for reranking |
+| `CHATBOT_RERANK_CANDIDATE_POOL_SIZE` | `25` | Candidates from hybrid search that are reranked; fewer is faster on CPU |
+| `CHATBOT_RERANKER_MAX_LENGTH` | model default (512) | Max tokens per (question, chunk) pair in the reranker; lower is faster on CPU |
+| `CHATBOT_MAX_RETRIEVAL_DISTANCE` | `0.45` | Max vector distance of a chunk that is kept |
+| `CHATBOT_MULTIPART_K_PER_SUBQUESTION` | `3` | Chunks per question of a multi-part message |
+| `CHATBOT_MULTIPART_MAX_SUBQUESTIONS` | `10` | Questions of a multi-part message that get their own retrieval |
+| `CHATBOT_MAX_NEW_TOKENS` | `512` | Max tokens generated per model call |
+| `CHATBOT_REPETITION_PENALTY` | `1.05` | Repetition penalty of the language model |
+| `CHATBOT_GENERATION_TIMEOUT_S` | `90.0` | Timeout of a request to the vLLM server, in seconds |
+| `CHATBOT_MAX_ATTACHMENTS` | `3` | PDFs per question |
+| `CHATBOT_MAX_ATTACHMENT_SIZE_BYTES` | `10485760` | Largest accepted PDF (10 MB) |
+| `CHATBOT_ATTACHMENT_MAX_CHARS` | `2000` | Text of each PDF added to the prompt |
+| `CHATBOT_PROGRAMME_PAGE_URL` | NLP master's page | Extra link for "apply for NLP" questions |
+| `CHATBOT_DATA_SOURCES_FILE` | `./data_sources.yaml` | Seed pages for crawling |
+| `CHATBOT_CRAWL_MAX_DEPTH` | `2` | Link hops followed from each seed page |
+| `CHATBOT_CRAWL_MAX_PAGES` | `200` | Max pages visited per crawl |
+| `CHATBOT_CRAWL_ALLOWED_DOMAINS` | `["uni-trier.de"]` | Domains links may point to |
+| `CHATBOT_CRAWL_EXCLUDED_URLS` | 3 paths of unrelated departments | URL parts that are not crawled |
+| `CHATBOT_LOG_DIR` | `./logs` | Log files (rotated daily) |
+| `CHATBOT_LOG_LEVEL` | `INFO` | Log level |
+| `CHATBOT_LOG_BACKUP_DAYS` | `14` | Days of log files kept |
+| `CHATBOT_CACHE_DIR` | `./.cache` | Downloaded models (Hugging Face cache) |
 
-Example: use another model served by the vLLM server without editing code:
+## API
 
-```bash
-CHATBOT_LLM_API_MODEL=<model id> uvicorn main:app --reload
-```
-
-## Performance notes
-
-(see `app/chroma_client.py`, `app/services/ingestion.py`, `app/services/retrieval.py`,
-`app/services/web_loader.py`):
-
-1. **Ingestion vs. query** — separated. `ensure_ingested()` runs before `/ask` answers a question,
-   but skips the crawl/embed entirely (a simple `collection.count()` check) unless the collection
-   is empty. Query only ever calls `collection.query()`.
-2. **Client** — `chromadb.HttpClient` to the shared ChromaDB server, and the collection handle is
-   `@lru_cache`d, so it's created once per process and reused, not recreated per request.
-3. **Batching** — `ingest_documents()` embeds and upserts in batches (capped at
-   `collection._client.get_max_batch_size()`, e.g. 5461), not one chunk at a time.
-4. **PDF parsing** — [PyMuPDF](https://pymupdf.readthedocs.io/) (`fitz`), text-layer extraction
-   only (`page.get_text()`) — no OCR, so scanned/image-only PDFs will yield empty text. Parsing is
-   **not** cached: every ingestion run re-downloads and re-parses every source, including PDFs.
-   That's fine because `ensure_ingested()` only runs when the collection is empty.
-5. **Fetching** — `crawl_web_documents()` fetches pages one at a time, sequentially.
-6. **Embedding function** — Chroma's default `DefaultEmbeddingFunction` (ONNX MiniLM-L6-v2),
-   **local**, in-process, CPU. No API calls, so no rate limits or external network latency at
-   embed time — the only network cost is the one-time ONNX model download on first use.
-
-One unrelated finding: the configured PDF URL
-(`.../FPO_MA_NatLanguageProcessing_1F_2026-02-24.pdf`) currently 404s — likely moved or renamed on
-the university site — worth checking before re-adding it to `data_sources.yaml`.
-
-## API Reference
-
-### `GET /`
-
-Server-rendered chat UI. Not an API endpoint — returns HTML, not JSON. Its JavaScript calls
-`POST /ask` below.
-
----
+Every response has an `X-Request-ID` header (see Logging).
 
 ### `GET /health`
 
-Liveness check.
-
-**Response `200`**
 ```json
 { "status": "ok" }
 ```
 
----
+### `GET /api/suggested-questions`
 
-### `POST /ask`
+The example questions shown on the empty chat page.
 
-Ensures the knowledge base is up to date (crawling and (re-)embedding the configured sources
-automatically if it's empty or the sources/crawl settings have changed since the last run, and
-skipping that step otherwise), then retrieves the top-k relevant chunks for a question and
-generates an answer from them via the configured Hugging Face model.
+### `POST /api/ask`
 
-**Request body**
-
-| Field      | Type   | Required | Constraints        | Description                          |
-|------------|--------|----------|---------------------|---------------------------------------|
-| `question` | string | yes      | min length 1        | The user's question                   |
-| `k`        | int    | no       | `1 <= k <= 20`, default `2` | Number of chunks to retrieve   |
-
-```json
-{
-  "question": "What are your shipping times?",
-  "k": 3
-}
-```
-
-**Response `200`**
-```json
-{
-  "question": "What are your shipping times?",
-  "answer": "Standard shipping takes 3-5 business days...",
-  "prompt": "Answer the user's question using ONLY the context below.\nContext:\n- ...\n\nQuestion: What are your shipping times?\nAnswer:",
-  "sources": [
-    { "text": "Standard shipping takes 3-5 business days.", "source": "faq_shipping.txt", "distance": 0.12 }
-  ]
-}
-```
-
-**Errors**
-- `400` — the collection is unexpectedly still empty after automatic ingestion.
-- `502` — the Hugging Face model failed to generate an answer.
-- `503` — automatic ingestion failed (no configured source was reachable and no local fallback
-  documents were found).
-
-**Example**
-```bash
-curl -X POST http://127.0.0.1:8000/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question": "What are your shipping times?", "k": 3}'
-```
-
-## Typical workflow
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `query` | string | yes | The question (min length 1) |
+| `k` | int | no | Chunks after reranking, `1 <= k <= 20`, default `CHATBOT_DEFAULT_K` |
 
 ```bash
-# 1. Start the API (the model downloads from the HF Hub on first /ask call)
-source .venv/bin/activate
-uvicorn main:app --reload
-
-# 2. Ask questions — the knowledge base is crawled and embedded automatically on first use,
-#    and re-crawled automatically whenever data_sources.yaml or CHATBOT_CRAWL_* settings change.
-curl -X POST http://127.0.0.1:8000/ask \
+curl -X POST http://127.0.0.1:8000/api/ask \
   -H "Content-Type: application/json" \
-  -d '{"question": "What are your opening hours?"}'
+  -d '{"query": "What English proficiency proof is required?"}'
+```
+
+Response fields:
+- `answer`: the answer shown to the user.
+- `cited_sources`: every page the answer is drawn from (`title`, `url`, `category`), most relevant first.
+- `primary_source` / `source`: the first of them, or `null`.
+- `sources`: all retrieved chunks with their rerank score (`distance`).
+- `prompt`: the prompt(s) sent to the model.
+- `categories_used`, `attachments_used`, `question`.
+
+Errors: `400` if the collection is empty, `422` for an invalid request, `503` if the automatic
+ingestion finds no reachable source.
+
+### `POST /api/ask/attachment`
+
+The same as `/api/ask` with PDFs attached, as `multipart/form-data`: `query`, one or more `files`,
+optional `k`.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/ask/attachment \
+  -F "query=Can I apply with this degree?" \
+  -F "files=@transcript.pdf"
+```
+
+`400` with the reason (and the file name) if a file is not a PDF, is too large, cannot be read or
+has no text, or if there are too many files.
+
+## Logging and tracing
+
+Every request gets a short id (or keeps a safe incoming `X-Request-ID`), which is written into
+every log line of that request and returned in the `X-Request-ID` response header. The same id is
+sent to the vLLM server. Each step also logs its time:
+
+```
+2026-11-09 10:12:03 [INFO] [a3f9c2d1] src.retrieval.retrieval: Reranked 15 candidate(s) in 1.20s
+```
+
+```bash
+docker compose logs chatbot | grep a3f9c2d1                  # every line of one request
+docker compose logs --since 5m chatbot | grep "took\|Reranked"   # time of each step
+```
+
+## Tests
+
+```bash
+python -m pytest
+```
+
+The tests do not contact the ChromaDB or vLLM server.
+
+## Useful scripts
+
+All in `scripts/`; the read-only ones never write to ChromaDB.
+
+| Script | What it does |
+|---|---|
+| `ask_walkthrough.py` | Runs `/api/ask` step by step in IPython with the real functions (hits, prompts, model replies, dropped sentences) |
+| `diagnose_retrieval.py` | Read-only: what retrieval finds for a question |
+| `diagnose_multipart_question.py` | Read-only: retrieval for every question of a multi-part message |
+| `compare_retrieval.py` | Read-only: compares retrieval between two collections |
+| `audit_chunks.py` | Read-only: checks every stored chunk for broken text |
+| `ingest_manual_qa.py` | Adds the curated Q&A entries from `eval_data/curated_manual_qa.yaml` (not in git) to the collection |
+| `add_source.py` | Adds one page from `data_sources.yaml` without a full rebuild (dry run unless `--apply`) |
+
+## Project structure
+
+```
+main.py                 FastAPI app, startup (models, warm-up), request-id middleware
+src/api/                routes (/api/ask, /api/ask/attachment, ...) and schemas
+src/retrieval/          hybrid retrieval, reranking, multi-part pipeline, answer guards
+src/prompts/            prompts for the language model
+src/llm/                vLLM client and device selection
+src/embeddings/         bge-m3 setup
+src/vectordb/           ChromaDB client
+src/ingestion/          crawling, chunking of web pages and PDFs, ingestion
+src/services/           PDF attachments, GPA conversion
+src/utils/              logging, request ids
+rag-chat-ui/            React frontend (built into static/)
+data_sources.yaml       seed pages
+Dockerfile, docker-compose.yml
 ```

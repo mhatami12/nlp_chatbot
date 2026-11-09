@@ -299,3 +299,54 @@ def test_nothing_is_stored_and_there_is_no_history_api():
     assert "set-cookie" not in response.headers          # no device or session id any more
     for path in ("/api/history", "/api/sessions"):
         assert client.get(path).status_code == 404
+
+
+from src.api.routes.ask import without_programme_name  # noqa: E402
+from src.config import settings  # noqa: E402
+
+
+def test_apply_with_the_programme_name_is_asked_as_the_general_question():
+    assert without_programme_name("How can I apply Natural language processing?") == "How can I apply?"
+    assert without_programme_name("How can I apply for the NLP master?") == "How can I apply?"
+    assert without_programme_name("How do I apply to the MSc Natural Language Processing programme?") == "How do I apply?"
+    # the programme name elsewhere, or no "apply": unchanged
+    assert without_programme_name("What modules does the NLP programme have?") == "What modules does the NLP programme have?"
+    assert without_programme_name("How can I apply ?") == "How can I apply ?"
+
+
+def test_apply_for_the_programme_gets_the_general_answer_and_the_programme_page():
+    client = TestClient(app)
+    general = AnswerResult(
+        answer="Register in PORTA and upload your application documents.",
+        prompt="p",
+        sources=[SourceHit(text="Register in PORTA and upload your application documents.",
+                           source="Application", url="https://example.com/application", distance=4.0,
+                           category="admission")],
+        categories_used=["admission"],
+    )
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
+         patch("src.api.routes.ask.answer_question", return_value=general) as mock_answer:
+        body = client.post("/api/ask", json={"query": "How can I apply Natural language processing?"}).json()
+
+    assert mock_answer.call_args.args[1] == "How can I apply?"
+    assert body["question"] == "How can I apply Natural language processing?"
+    assert [s["url"] for s in body["cited_sources"]] == ["https://example.com/application",
+                                                         settings.programme_page_url]
+
+
+def test_a_qa_entry_without_its_own_link_gets_no_chip():
+    client = TestClient(app)
+    qa_only = AnswerResult(
+        answer="The application period for the winter term runs from May 1st to May 31st.",
+        prompt="p",
+        sources=[SourceHit(text="Q: What are the application deadlines?\nA: The application period for the "
+                                "winter term runs from May 1st to May 31st.",
+                           source="manual-qa:3", url="manual-qa:3", distance=5.0, category="admission")],
+        categories_used=["admission"],
+    )
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
+         patch("src.api.routes.ask.answer_question", return_value=qa_only):
+        body = client.post("/api/ask", json={"query": "What are the application deadlines?"}).json()
+    assert body["primary_source"] is None and body["cited_sources"] == []

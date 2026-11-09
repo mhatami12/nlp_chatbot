@@ -149,7 +149,10 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
         // 400 from /api/ask/attachment explains what is wrong with the file
         const body = await res.json().catch(() => null);
         const reason = files.length > 0 && res.status === 400 && typeof body?.detail === 'string' ? body.detail : null;
-        throw new Error(reason || `Request failed with status ${res.status}`, { cause: reason });
+        const error = new Error(reason || `Request failed with status ${res.status}`, { cause: reason });
+        // the id of this request in the server logs, shown with the error so it can be reported
+        error.requestId = res.headers.get('X-Request-ID');
+        throw error;
       }
 
       const data = await res.json();
@@ -167,7 +170,8 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
     } catch (err) {
       if (err.name === 'AbortError') return; // cancelled by "New chat" or a newer question
       if (conversationIdRef.current !== conversationAtSubmit) return;
-      setError(err.cause || t.errorMessage);
+      const message = err.cause || t.errorMessage;
+      setError(err.requestId ? `${message} (Request ID: ${err.requestId})` : message);
       setStatus('error');
     }
   };

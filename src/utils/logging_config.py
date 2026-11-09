@@ -2,6 +2,7 @@ import logging
 from logging.handlers import TimedRotatingFileHandler
 
 from src.config import settings
+from src.utils.request_id import RequestIdFilter
 
 
 def setup_logging() -> None:
@@ -12,8 +13,13 @@ def setup_logging() -> None:
         backupCount=settings.log_backup_days,
         encoding="utf-8",
     )
+    stream_handler = logging.StreamHandler()
+    # on the handlers, not a logger: every record that is written gets the request id,
+    # whichever logger it comes from (src.*, httpx, ...)
+    for handler in (file_handler, stream_handler):
+        handler.addFilter(RequestIdFilter())
     logging.basicConfig(
         level=settings.log_level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        handlers=[file_handler, logging.StreamHandler()],
+        format="%(asctime)s [%(levelname)s] [%(request_id)s] %(name)s: %(message)s",
+        handlers=[file_handler, stream_handler],
     )

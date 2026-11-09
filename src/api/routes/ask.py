@@ -37,6 +37,28 @@ def _extract_markdown_link_url(text: str) -> str | None:
     return embedded_url(text) or None
 
 
+# "How can I apply (for/to) (the) (MSc) Natural Language Processing (programme)?" is asked as
+# "How can I apply?": the chatbot is only about this programme, and with the name in it the
+# question matched the NLP application-deadline Q&A entry so strongly that the general
+# application pages were filtered out (answer: only the deadlines). The programme page is then
+# added as a second link.
+_APPLY_FOR_PROGRAMME = re.compile(
+    r"\b(apply(?:ing)?)\s+(?:(?:for|to|into|in)\s+)?(?:the\s+)?"
+    r"(?:(?:M\.?\s?Sc\.?|M\.?\s?A\.?|master'?s?)\s+(?:(?:programme|program|degree)\s+)?(?:in\s+|of\s+)?)?"
+    r"(?:natural\s+language\s+processing|NLP)"
+    r"(?:\s+(?:master'?s?|programme|program|degree|course|studies))*\b",
+    re.IGNORECASE,
+)
+
+
+def without_programme_name(query: str) -> str:
+    """The question without the programme name after "apply" (see _APPLY_FOR_PROGRAMME),
+    unchanged if it has none."""
+    if not _APPLY_FOR_PROGRAMME.search(query):
+        return query
+    return re.sub(r"\s+([?.!,])", r"\1", _APPLY_FOR_PROGRAMME.sub(r"\1", query)).strip()
+
+
 def _score_primary_source_candidate(
     source, categories_used: list[str], question: str, answer: str = "",
     doc_freq: dict[str, int] | None = None, n_sources: int = 0,
@@ -80,26 +102,18 @@ def _select_primary_source(result, question: str) -> PrimarySource | None:
         return None
 
     source_url = best_source.url or best_source.source
+    title = best_source.source or source_url
     if source_url.startswith(MANUAL_QA_URL_PREFIX):
-        embedded_url = _extract_markdown_link_url(best_source.text)
-        if embedded_url:
-            source_url = embedded_url
-        else:
-            crawled_fallback = max(
-                (
-                    source
-                    for source in result.sources
-                    if (source.url or source.source)
-                    and not (source.url or source.source).startswith(MANUAL_QA_URL_PREFIX)
-                ),
-                key=lambda source: float(source.distance),
-                default=None,
-            )
-            if crawled_fallback is not None:
-                source_url = crawled_fallback.url or crawled_fallback.source
+        # A curated Q&A entry is never itself a link (manual-qa:<id> is an internal id): it is
+        # cited by the link written in its own text, or not at all. Taking another retrieved
+        # page instead linked pages the answer did not come from.
+        source_url = _extract_markdown_link_url(best_source.text)
+        if not source_url:
+            return None
+        title = source_url
 
     return PrimarySource(
-        title=best_source.source or source_url,
+        title=title,
         url=source_url,
         category=best_source.category,
     )
@@ -154,8 +168,11 @@ def _answer(
             logger.error("Automatic ingestion failed: %s", exc)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+        retrieval_query = without_programme_name(query)
+        if retrieval_query != query:
+            logger.info("Programme name after 'apply' left out: %r -> %r", query, retrieval_query)
         try:
-            result = answer_question(collection, query, k, attachment_text=attachment_text)
+            result = answer_question(collection, retrieval_query, k, attachment_text=attachment_text)
         except EmptyCollectionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -167,8 +184,13 @@ def _answer(
         primary_source = (
             None
             if result.multipart or result.answer == NOTHING_COVERED_TEXT
-            else _select_primary_source(result, query)
+            else _select_primary_source(result, retrieval_query)
         )
+        cited_sources = _select_cited_sources(result, primary_source)
+        if (retrieval_query != query and not result.multipart and result.answer != NOTHING_COVERED_TEXT
+                and settings.programme_page_url not in {c.url for c in cited_sources}):
+            cited_sources.append(PrimarySource(title=settings.programme_page_url,
+                                               url=settings.programme_page_url, category="programs"))
         ask_response = AskResponse(
             question=query,
             answer=result.answer,
@@ -176,7 +198,7 @@ def _answer(
             sources=result.sources,
             primary_source=primary_source,
             source=primary_source,
-            cited_sources=_select_cited_sources(result, primary_source),
+            cited_sources=cited_sources,
             categories_used=result.categories_used,
         )
 
