@@ -2,6 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Paperclip, Plus, X } from 'lucide-react';
 import MessageText from './MessageText';
 
+// 8 hex characters, the same form as the ids the server creates. crypto.getRandomValues also
+// works on plain http, unlike crypto.randomUUID.
+function newRequestId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(4));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('idle'); // idle | loading | result | error
@@ -121,6 +128,9 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
     askAbortRef.current?.abort();
     const controller = new AbortController();
     askAbortRef.current = controller;
+    // sent with the request; the server logs it under this id, and it is shown with any error,
+    // even when no response arrives
+    const requestId = newRequestId();
 
     try {
       let res;
@@ -131,6 +141,7 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
         files.forEach((f) => form.append('files', f));
         res = await fetch('/api/ask/attachment', {
           method: 'POST',
+          headers: { 'X-Request-ID': requestId },
           credentials: 'include',
           body: form,
           signal: controller.signal,
@@ -138,7 +149,7 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
       } else {
         res = await fetch('/api/ask', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Request-ID': requestId },
           credentials: 'include',
           body: JSON.stringify({ query: question }),
           signal: controller.signal,
@@ -147,10 +158,8 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
 
       if (!res.ok) {
         // the user always sees the same generic message; the exact reason stays in the
-        // response body and in the server logs under this request id
-        const error = new Error(`Request failed with status ${res.status}`);
-        error.requestId = res.headers.get('X-Request-ID');
-        throw error;
+        // response body and in the server logs under the request id
+        throw new Error(`Request failed with status ${res.status}`);
       }
 
       const data = await res.json();
@@ -168,7 +177,7 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
     } catch (err) {
       if (err.name === 'AbortError') return; // cancelled by "New chat" or a newer question
       if (conversationIdRef.current !== conversationAtSubmit) return;
-      setError(err.requestId ? `${t.errorMessage} (Request ID: ${err.requestId})` : t.errorMessage);
+      setError(`${t.errorMessage} (Request ID: ${requestId})`);
       setStatus('error');
     }
   };

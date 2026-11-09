@@ -10,7 +10,7 @@ export const strings = {
     { emoji: '📚', text: 'Which modules are part of the program?' },
   ],
   thinking: 'Thinking...',
-  errorMessage: "Something went wrong. Please try again.",
+  errorMessage: "Couldn't reach the assistant. Try again.",
   sourceSiteName: 'Trier University',
   send: 'Send',
   attachPdf: 'Attach a PDF',
