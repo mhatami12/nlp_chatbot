@@ -76,6 +76,7 @@ Pygments==2.20.0
 pypdfium2==5.13.0
 PyPika==0.51.1
 pyproject_hooks==1.2.0
+pyspellchecker==0.9.1
 pytest==9.1.1
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.2

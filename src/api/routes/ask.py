@@ -18,6 +18,7 @@ from src.retrieval.multipart import (
     source_urls,
 )
 from src.retrieval.retrieval import EmptyCollectionError, answer_question
+from src.retrieval.spelling import correct_typos
 from src.services.attachments import AttachmentError, validate_and_extract_pdf
 from src.services.gpa_conversion import try_answer_gpa_conversion
 from src.vectordb.chroma_client import get_collection
@@ -50,6 +51,15 @@ _APPLY_FOR_PROGRAMME = re.compile(
     r"(?:\s+(?:master'?s?|programme|program|degree|course|studies))*\b",
     re.IGNORECASE,
 )
+
+
+# "NLP" / "nlp" is written out, so a question gives the same answer whether it says "NLP" or
+# "Natural Language Processing"
+_NLP_ABBREVIATION = re.compile(r"\bNLP\b", re.IGNORECASE)
+
+
+def with_full_programme_name(query: str) -> str:
+    return _NLP_ABBREVIATION.sub("Natural Language Processing", query)
 
 
 def without_programme_name(query: str) -> str:
@@ -164,9 +174,12 @@ def _answer(
             logger.error("Automatic ingestion failed: %s", exc)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-        retrieval_query = without_programme_name(query)
-        if retrieval_query != query:
-            logger.info("Programme name after 'apply' left out: %r -> %r", query, retrieval_query)
+        # typos and "NLP" first, so that e.g. "apply for Natural Langeage Processing" is recognised below
+        corrected_query = with_full_programme_name(correct_typos(query, collection))
+        retrieval_query = without_programme_name(corrected_query)
+        programme_name_left_out = retrieval_query != corrected_query
+        if programme_name_left_out:
+            logger.info("Programme name after 'apply' left out: %r -> %r", corrected_query, retrieval_query)
         try:
             result = answer_question(collection, retrieval_query, k, attachment_text=attachment_text)
         except EmptyCollectionError as exc:
@@ -183,7 +196,7 @@ def _answer(
             else _select_primary_source(result, retrieval_query)
         )
         cited_sources = _select_cited_sources(result, primary_source)
-        if (retrieval_query != query and not result.multipart and result.answer != NOTHING_COVERED_TEXT
+        if (programme_name_left_out and not result.multipart and result.answer != NOTHING_COVERED_TEXT
                 and settings.programme_page_url not in {c.url for c in cited_sources}):
             cited_sources.append(PrimarySource(title=settings.programme_page_url,
                                                url=settings.programme_page_url, category="programs"))

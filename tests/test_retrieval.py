@@ -795,3 +795,80 @@ def test_multipart_item_lists_every_source_line():
     assert "\nSource: https://x.de/faq\nSource: https://x.de/application" in answer
     assert subs[0].source_url == "https://x.de/faq"
     assert subs[1].source_urls == []
+
+
+from src.retrieval import corpus_frequency  # noqa: E402
+from src.retrieval.spelling import correct_typos  # noqa: E402
+
+
+class _FakeCollection:
+    def __init__(self, documents):
+        self._documents = documents
+
+    def get(self, include):
+        return {"documents": self._documents}
+
+
+_KNOWLEDGE_BASE = _FakeCollection([
+    "Apply for the Natural Language Processing programme in PORTA.",
+    "The application deadline for the winter semester is 15 July.",
+    "Admission requirements: a Bachelor's degree in linguistics or computer science.",
+    "Natural Language Processing (M.Sc.): admission, application and modules.",
+    "The deadline for the summer semester application is 15 January. Apply early.",
+    "Admission requirements and the application fee are explained on the programme page.",
+])
+
+
+def _correct(text):
+    corpus_frequency.invalidate_cache()
+    try:
+        return correct_typos(text, _KNOWLEDGE_BASE)
+    finally:
+        corpus_frequency.invalidate_cache()
+
+
+def test_typos_are_corrected_to_words_of_the_knowledge_base():
+    assert _correct("How can I aply for Natural Langeage Processing?") == (
+        "How can I apply for Natural Language Processing?")
+    assert _correct("What are the admision requirments?") == "What are the admission requirements?"
+
+
+def test_correct_words_names_acronyms_and_urls_are_left_alone():
+    for text in [
+        "Can you recommend a restaurant near the campus?",
+        "I couldn't find the TOEFL and CGPA rules on StudIP",
+        "See https://www.uni-trier.de/en/studium or mail aply@uni-trier.de",
+    ]:
+        assert _correct(text) == text
+
+
+def test_typo_correction_never_breaks_a_question_when_the_vocabulary_cannot_be_read():
+    class Broken:
+        def get(self, include):
+            raise RuntimeError("Chroma is down")
+
+    corpus_frequency.invalidate_cache()
+    assert correct_typos("Natural Langeage Processing", Broken()) == "Natural Langeage Processing"
+
+
+def test_a_list_lead_in_that_restates_the_question_keeps_its_grounded_list():
+    # 2026-11-16: "The modules part of the program include:" failed the support check (its
+    # words come from the question), and the 5 correct module items were dropped with it
+    answer = (
+        "The modules part of the program include:\n"
+        "- Module 1: Machine Learning for Natural Language Understanding (10 LP)\n"
+        "- Module 4: Research Case Studies (15 LP)"
+    )
+    question = "Which modules are part of the program?"
+    assert grounded_lines(answer, MODULE_LIST_CHUNK_TEXT, question=question) == answer
+    # without the question the old behaviour stays: no lead-in, no list
+    assert grounded_lines(answer, MODULE_LIST_CHUNK_TEXT) == ""
+
+
+def test_a_list_lead_in_with_a_number_or_a_yes_no_is_still_dropped():
+    item = "\n- Module 1: Machine Learning for Natural Language Understanding (10 LP)"
+    for lead_in, question in [
+        ("The program has 13 modules:", "Does the program have 13 modules?"),
+        ("Yes, you can take all modules online:", "Can I take the modules online?"),
+    ]:
+        assert grounded_lines(lead_in + item, MODULE_LIST_CHUNK_TEXT, question=question) == ""

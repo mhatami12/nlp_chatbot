@@ -16,14 +16,7 @@ def _chunk_order(chunk_id: str) -> list:
 
 
 def format_context(hits: list[SourceHit]) -> str:
-    """The retrieved chunks as numbered sources. Chunks of the same page form ONE source, in
-    the page's own order; sources keep the retrieval order (best-matching page first).
 
-    Observed 2026-10-12 ("What English proficiency proof is required?"): the page's list of
-    accepted tests was split over three chunks, which reached the model in rerank order
-    (intro, Abitur exemption, summary, TOEFL + other exemptions), each marked with "- " like
-    the list items inside them. The model then dropped MOI, C1, "within the last three years"
-    and TOEFL although all of it was in the context."""
     groups: dict[str, list[SourceHit]] = {}
     for hit in hits:
         groups.setdefault(hit.url or hit.source or hit.chunk_id or hit.text[:50], []).append(hit)
@@ -36,12 +29,6 @@ def format_context(hits: list[SourceHit]) -> str:
 
 
 def _join_page_chunks(texts: list[str]) -> str:
-    """The chunks of one page, without the lines a chunk repeats at its START from the chunks
-    before it: the "<section>:" heading every structured chunk begins with, and the list's
-    lead sentence a continuation chunk repeats (structured_html._pack). Observed 2026-10-13:
-    the proof-of-English context had "Applicants must prove ... C1 ..." and "Applicants are
-    exempt from providing above proof ..." twice each. Only leading lines are skipped, so a
-    module chunk of the study plan ("Sem.: Wi", "CP: 5" further down) is never shortened."""
     seen: set[str] = set()
     parts = []
     for text in texts:
@@ -67,9 +54,7 @@ class ChatPrompt:
 
 
 def with_attachment(user: str, attachment_text: str | None) -> str:
-    """The user message, plus the text of the PDFs the user attached to the question (if any;
-    one block per file, see api/routes/ask.py). The documents only describe the user's
-    situation; the answer still comes from the context."""
+
     if not attachment_text:
         return user
     return (
@@ -81,8 +66,7 @@ def with_attachment(user: str, attachment_text: str | None) -> str:
 
 
 def build_prompt(question: str, hits: list[SourceHit], attachment_text: str | None = None) -> ChatPrompt:
-    """Single-question prompt. Multi-part questions are answered item by item with the
-    build_*_prompt functions below (see src/retrieval/multipart.py)."""
+
     logger.info("Building prompt from %d hit(s)", len(hits))
     context = format_context(hits)
     system = (
