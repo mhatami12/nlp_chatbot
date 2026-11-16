@@ -641,6 +641,9 @@ def retrieve(
     collection: "chromadb.Collection", question: str, k: int | None = None
 ) -> tuple[list[SourceHit], list[str]]:
     k = k or settings.default_k
+    # the search uses the question in lower case, so that "How"/"how" or "Natural"/"natural"
+    # give the same embedding, the same keywords and therefore the same sources
+    question = question.lower()
     retriever = _build_fusion_retriever(collection)
     query_bundle = QueryBundle(question)
 
@@ -767,7 +770,7 @@ def answer_question(
         answer = (
             ""
             if SUBQUESTION_NOT_ANSWERED in raw_answer
-            else grounded_lines(raw_answer, "\n".join(hit.text for hit in hits), dropped=dropped)
+            else grounded_lines(raw_answer, "\n".join(hit.text for hit in hits), dropped=dropped, question=question)
         )
         logger.info("Grounding validation: %d sentence(s) dropped%s", len(dropped),
                     "" if answer else " - nothing grounded left, answering NOTHING_COVERED_TEXT")

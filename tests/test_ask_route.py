@@ -301,7 +301,7 @@ def test_nothing_is_stored_and_there_is_no_history_api():
         assert client.get(path).status_code == 404
 
 
-from src.api.routes.ask import without_programme_name  # noqa: E402
+from src.api.routes.ask import with_full_programme_name, without_programme_name  # noqa: E402
 from src.config import settings  # noqa: E402
 
 
@@ -312,6 +312,16 @@ def test_apply_with_the_programme_name_is_asked_as_the_general_question():
     # the programme name elsewhere, or no "apply": unchanged
     assert without_programme_name("What modules does the NLP programme have?") == "What modules does the NLP programme have?"
     assert without_programme_name("How can I apply ?") == "How can I apply ?"
+
+
+def test_nlp_is_written_out_so_every_spelling_is_asked_the_same_way():
+    for query in ["How to apply NLP?", "How to apply nlp?", "How to apply Natural Language Processing?"]:
+        assert with_full_programme_name(query) == "How to apply Natural Language Processing?"
+        assert without_programme_name(with_full_programme_name(query)) == "How to apply?"
+    assert with_full_programme_name("What modules does the M.Sc. NLP have?") == (
+        "What modules does the M.Sc. Natural Language Processing have?")
+    # only the word on its own
+    assert with_full_programme_name("Is NLPX a course?") == "Is NLPX a course?"
 
 
 def test_apply_for_the_programme_gets_the_general_answer_and_the_programme_page():
