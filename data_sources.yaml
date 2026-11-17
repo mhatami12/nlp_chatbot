@@ -50,3 +50,8 @@ sources:
   - url: https://www.uni-trier.de/fileadmin/international/international/2_Incomings/2_Austauschstudierende/Trier_University_-_German_as_a_Foreign_Language_courses-_Stand_2024_12.pdf
     category: programs
     label: German as a Foreign Language courses (Language Center)
+  - url: https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii/faecher/computerlinguistik-und-digital-humanities/studium/studienangebot/studienberatung
+    category: default contact
+    label: Study advisory for Computer Linguistics and Digital Humanities, Natural Language Processing, nlp, NLP
+    # shown with the link when a question matches nothing (src/services/default_contact.py)
+    contact_name: Dr. Simon Werner
