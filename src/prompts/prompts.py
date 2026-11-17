@@ -53,19 +53,7 @@ class ChatPrompt:
         return f"[SYSTEM]\n{self.system}\n\n[USER]\n{self.user}"
 
 
-def with_attachment(user: str, attachment_text: str | None) -> str:
-
-    if not attachment_text:
-        return user
-    return (
-        f"{user}\n\n"
-        "The user attached documents to this question. Use them only to understand the user's "
-        "situation; answer from the context. Their text:\n"
-        f'"""\n{attachment_text}\n"""'
-    )
-
-
-def build_prompt(question: str, hits: list[SourceHit], attachment_text: str | None = None) -> ChatPrompt:
+def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
 
     logger.info("Building prompt from %d hit(s)", len(hits))
     context = format_context(hits)
@@ -113,7 +101,7 @@ def build_prompt(question: str, hits: list[SourceHit], attachment_text: str | No
         "arithmetic to translate between them, since no such conversion factor exists in the source.\n"
         f"Context:\n{context}"
     )
-    prompt = ChatPrompt(system=system, user=with_attachment(question, attachment_text))
+    prompt = ChatPrompt(system=system, user=question)
     logger.info("Full prompt sent to model:\n%s", prompt.as_text())
     return prompt
 
@@ -128,8 +116,7 @@ def build_prompt(question: str, hits: list[SourceHit], attachment_text: str | No
 
 
 
-def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str | None = None,
-                             attachment_text: str | None = None) -> ChatPrompt:
+def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str | None = None) -> ChatPrompt:
     """One sub-question, or - when it asks two things ("Can I still register ...? Are there any
     deadlines ...?") - one part of it, answered from its own context. Each part gets its own
     call: asked both at once, the model (3B and 7B) replied NOT_ANSWERED for the whole item when
@@ -160,7 +147,7 @@ def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str
     )
     user = sub_question if not part or part == sub_question else (
         f"{sub_question}\n\nAnswer only this part of the question: {part}")
-    return ChatPrompt(system=system, user=with_attachment(user, attachment_text))
+    return ChatPrompt(system=system, user=user)
 
 
 def build_relevant_quote_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
