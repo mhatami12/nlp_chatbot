@@ -18,4 +18,9 @@ export const strings = {
   // shown above every row of source links in an answer
   verifyLink: 'Check the link below to verify the provided information:',
   verifyLinks: 'Check the links below to verify the provided information:',
+  validationTitle: 'Please verify',
+  validationText:
+    'Answers are generated automatically and can be incomplete or wrong. ' +
+    'Always check important information (deadlines, fees, requirements) on the linked ' +
+    'official pages or with the study advisory before you rely on it.',
 };

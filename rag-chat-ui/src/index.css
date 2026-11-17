@@ -25,6 +25,36 @@ body {
   height: 100vh;
 }
 
+/* permanent "please verify" reminder on the left of the chat (ValidationNotice.jsx);
+   on narrow screens it becomes a strip above the chat, see the media query below */
+.validation-panel {
+  width: 240px;
+  flex-shrink: 0;
+  background: var(--mist);
+  border-right: 1px solid var(--line);
+  padding: 20px 16px;
+}
+.validation-notice {
+  padding: 10px 12px;
+  border: 1px solid #e8c77a;
+  border-left: 4px solid #d99a00;
+  border-radius: 8px;
+  background: #fff8e6;
+  color: #5c4300;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.validation-notice-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.validation-notice-text {
+  margin: 0;
+}
+
 /* "New chat": clears the conversation (shown once there is one) */
 .new-chat-btn {
   position: absolute;
@@ -304,6 +334,22 @@ body {
 }
 
 @media (max-width: 768px) {
+  #root {
+    flex-direction: column;
+  }
+  .validation-panel {
+    width: 100%;
+    padding: 8px 12px;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+  .validation-notice {
+    padding: 6px 10px;
+    font-size: 11.5px;
+  }
+  .main {
+    min-height: 0;
+  }
   /* iOS Safari zooms the page on focusing an <16px input; everything below
      bumps to a ~44px minimum tap target per Apple/Google guidance. */
   .search-bar textarea {
