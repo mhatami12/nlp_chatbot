@@ -33,9 +33,6 @@ class Settings(BaseSettings):
     reranker_max_length: int | None = None
     multipart_k_per_subquestion: int = 3
     multipart_max_subquestions: int = 10
-    max_attachments: int = 3
-    max_attachment_size_bytes: int = 10 * 1024 * 1024
-    attachment_max_chars: int = 2000
     device: str = "cpu"
     chroma_embedding_device: str = "cpu"
     max_new_tokens: int = 512

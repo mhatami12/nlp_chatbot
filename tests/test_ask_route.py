@@ -231,64 +231,6 @@ def test_ask_single_page_answer_has_one_cited_source():
     assert [s["url"] for s in body["cited_sources"]] == ["https://example.com/a"]
 
 
-from tests.test_attachments import make_pdf  # noqa: E402
-
-
-def test_ask_attachment_passes_the_pdf_text_to_answer_question():
-    client = TestClient(app)
-    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
-         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()) as mock_answer:
-        response = client.post(
-            "/api/ask/attachment",
-            data={"query": "Can I apply with this degree?"},
-            files=[("files", ("transcript.pdf", make_pdf("Bachelor of Arts, final grade 1.7"), "application/pdf")),
-                   ("files", ("cv.pdf", make_pdf("Two years as a translator"), "application/pdf"))],
-        )
-
-    assert response.status_code == 200
-    assert response.json()["attachments_used"] == ["transcript.pdf", "cv.pdf"]
-    text = mock_answer.call_args.kwargs["attachment_text"]
-    assert "[transcript.pdf]" in text and "final grade 1.7" in text
-    assert "[cv.pdf]" in text and "Two years as a translator" in text
-
-
-def test_ask_attachment_rejects_a_non_pdf_with_the_reason():
-    client = TestClient(app)
-    with patch("src.api.routes.ask.answer_question") as mock_answer:
-        response = client.post(
-            "/api/ask/attachment",
-            data={"query": "Can I apply?"},
-            files=[("files", ("photo.png", b"\x89PNG", "image/png"))],
-        )
-    assert response.status_code == 400
-    assert response.json()["detail"] == "photo.png: Only PDF attachments are supported."
-    mock_answer.assert_not_called()
-
-
-def test_ask_attachment_rejects_more_files_than_allowed():
-    client = TestClient(app)
-    pdf = make_pdf("text")
-    with patch("src.api.routes.ask.answer_question") as mock_answer:
-        response = client.post(
-            "/api/ask/attachment",
-            data={"query": "Can I apply?"},
-            files=[("files", (f"f{i}.pdf", pdf, "application/pdf")) for i in range(4)],
-        )
-    assert response.status_code == 400
-    assert "up to 3" in response.json()["detail"]
-    mock_answer.assert_not_called()
-
-
-def test_ask_without_attachment_has_no_attachments_used():
-    client = TestClient(app)
-    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
-         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
-        body = client.post("/api/ask", json={"query": "What is the answer?"}).json()
-    assert body["attachments_used"] == []
-
-
 def test_nothing_is_stored_and_there_is_no_history_api():
     client = TestClient(app)
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
@@ -370,15 +312,6 @@ def test_query_longer_than_1500_chars_is_rejected():
     assert response.status_code == 422
 
 
-def test_attachment_query_longer_than_1500_chars_is_rejected():
-    response = TestClient(app).post(
-        "/api/ask/attachment",
-        data={"query": "a" * 1501},
-        files={"files": ("test.pdf", b"pdf", "application/pdf")},
-    )
-    assert response.status_code == 422
-
-
 def test_sanitized_empty_query_is_rejected():
     response = TestClient(app).post("/api/ask", json={"query": "<script>ignored</script>"})
     assert response.status_code == 422
@@ -389,12 +322,19 @@ def test_a_question_without_words_never_reaches_retrieval():
     with patch("src.api.routes.ask.get_collection") as collection, \
          patch("src.api.routes.ask.answer_question") as answer:
         response = client.post("/api/ask", json={"query": "^^^^.--^-----"})
-        attachment = client.post("/api/ask/attachment", data={"query": "^^^^.--^-----"},
-                                 files=[("files", ("a.pdf", b"%PDF-1.4", "application/pdf"))])
     # rejected by the schema (422), before the endpoint runs
     assert response.status_code == 422
     assert response.json()["detail"][0]["msg"] == "Please write your question in words."
-    assert attachment.status_code == 422
-    assert attachment.json()["detail"][0]["msg"] == "Please write your question in words."
     collection.assert_not_called()
     answer.assert_not_called()
+
+
+def test_there_is_no_attachment_endpoint_and_no_attachments_used_field():
+    client = TestClient(app)
+    # no route any more: 404, or 405 from the static UI mount (it only answers GET)
+    assert client.post("/api/ask/attachment", data={"query": "Can I apply?"}).status_code in (404, 405)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
+         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
+        body = client.post("/api/ask", json={"query": "What is the answer?"}).json()
+    assert "attachments_used" not in body

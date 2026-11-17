@@ -1,11 +1,10 @@
 import logging
 import re
 import time
-from typing import Annotated
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, HTTPException
 
-from src.api.schemas import AskRequest, AskResponse, PrimarySource, Question
+from src.api.schemas import AskRequest, AskResponse, PrimarySource
 from src.config import settings
 from src.ingestion.ingestion import ensure_ingested
 from src.retrieval.multipart import (
@@ -19,7 +18,6 @@ from src.retrieval.multipart import (
 )
 from src.retrieval.retrieval import EmptyCollectionError, answer_question
 from src.retrieval.spelling import correct_typos
-from src.services.attachments import AttachmentError, validate_and_extract_pdf
 from src.services.gpa_conversion import try_answer_gpa_conversion
 from src.vectordb.chroma_client import get_collection
 
@@ -146,10 +144,7 @@ def _select_cited_sources(result, primary: PrimarySource | None) -> list[Primary
     return cited
 
 
-def _answer(
-    query: str, k: int,
-    attachment_text: str | None = None, attachment_names: list[str] = (),
-) -> AskResponse:
+def _answer(query: str, k: int) -> AskResponse:
     request_started = time.monotonic()
     collection = get_collection()
 
@@ -181,7 +176,7 @@ def _answer(
         if programme_name_left_out:
             logger.info("Programme name after 'apply' left out: %r -> %r", corrected_query, retrieval_query)
         try:
-            result = answer_question(collection, retrieval_query, k, attachment_text=attachment_text)
+            result = answer_question(collection, retrieval_query, k)
         except EmptyCollectionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -211,7 +206,6 @@ def _answer(
             categories_used=result.categories_used,
         )
 
-    ask_response.attachments_used = list(attachment_names)
     logger.info("Whole /ask request took %.2fs", time.monotonic() - request_started)
     return ask_response
 
@@ -226,28 +220,3 @@ def ask(request: AskRequest) -> AskResponse:
     )
     return _answer(request.query, request.k)
 
-
-@router.post("/ask/attachment", response_model=AskResponse)
-def ask_with_attachment(
-    query: Annotated[Question, Form()],
-    k: int = Form(default=settings.default_k, ge=1, le=20),
-    files: list[UploadFile] = File(...),
-) -> AskResponse:
-    """A question with up to settings.max_attachments PDFs attached (multipart/form-data:
-    query, files, optional k). The PDFs are read in memory for this request only; an unusable
-    file -> 400 with the reason (naming the file)."""
-    names = [f.filename or f"attachment{i}.pdf" for i, f in enumerate(files, 1)]
-    logger.info("Received /ask/attachment request: query=%r files=%r", query[:200], names)
-    if len(files) > settings.max_attachments:
-        raise HTTPException(status_code=400,
-                            detail=f"You can attach up to {settings.max_attachments} PDFs.")
-    blocks = []
-    for name, file in zip(names, files):
-        # read at most one byte more than allowed, so a huge upload is never read whole
-        content = file.file.read(settings.max_attachment_size_bytes + 1)
-        try:
-            text = validate_and_extract_pdf(name, file.content_type or "", content)
-        except AttachmentError as exc:
-            raise HTTPException(status_code=400, detail=f"{name}: {exc}") from exc
-        blocks.append(f"[{name}]\n{text}")
-    return _answer(query, k, "\n\n".join(blocks), names)

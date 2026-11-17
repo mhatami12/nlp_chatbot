@@ -13,9 +13,4 @@ export const strings = {
   errorMessage: "Couldn't reach the assistant. Try again.",
   sourceSiteName: 'Trier University',
   send: 'Send',
-  attachPdf: 'Attach a PDF',
-  removeAttachment: 'Remove attachment',
-  // the same limit as max_attachments in src/config.py
-  maxAttachments: 3,
-  tooManyAttachments: 'You can attach up to 3 PDFs.',
 };

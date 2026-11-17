@@ -58,10 +58,6 @@ Special cases:
   (`src/services/gpa_conversion.py`), without retrieval.
 - **"How can I apply (for) NLP?"**: when the programme name follows "apply", the question is
   answered like the general "How can I apply?", and the programme page is added as an extra link.
-- **PDF attachments**: up to `CHATBOT_MAX_ATTACHMENTS` PDFs can be attached to a question. Their
-  text (at most `CHATBOT_ATTACHMENT_MAX_CHARS` per file) is added to the prompt so the model
-  knows the user's situation; retrieval and the grounding check still use only the knowledge
-  base. Files are read in memory and never stored.
 
 Nothing is stored about users: there is no chat history and no cookie.
 
@@ -172,9 +168,6 @@ All settings are environment variables prefixed with `CHATBOT_` (or lines in `.e
 | `CHATBOT_MAX_NEW_TOKENS` | `512` | Max tokens generated per model call |
 | `CHATBOT_REPETITION_PENALTY` | `1.05` | Repetition penalty of the language model |
 | `CHATBOT_GENERATION_TIMEOUT_S` | `90.0` | Timeout of a request to the vLLM server, in seconds |
-| `CHATBOT_MAX_ATTACHMENTS` | `3` | PDFs per question |
-| `CHATBOT_MAX_ATTACHMENT_SIZE_BYTES` | `10485760` | Largest accepted PDF (10 MB) |
-| `CHATBOT_ATTACHMENT_MAX_CHARS` | `2000` | Text of each PDF added to the prompt |
 | `CHATBOT_PROGRAMME_PAGE_URL` | NLP master's page | Extra link for "apply for NLP" questions |
 | `CHATBOT_DATA_SOURCES_FILE` | `./data_sources.yaml` | Seed pages for crawling |
 | `CHATBOT_CRAWL_MAX_DEPTH` | `2` | Link hops followed from each seed page |
@@ -219,24 +212,10 @@ Response fields:
 - `primary_source` / `source`: the first of them, or `null`.
 - `sources`: all retrieved chunks with their rerank score (`distance`).
 - `prompt`: the prompt(s) sent to the model.
-- `categories_used`, `attachments_used`, `question`.
+- `categories_used`, `question`.
 
 Errors: `400` if the collection is empty, `422` for an invalid request, `503` if the automatic
 ingestion finds no reachable source.
-
-### `POST /api/ask/attachment`
-
-The same as `/api/ask` with PDFs attached, as `multipart/form-data`: `query`, one or more `files`,
-optional `k`.
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/ask/attachment \
-  -F "query=Can I apply with this degree?" \
-  -F "files=@transcript.pdf"
-```
-
-`400` with the reason (and the file name) if a file is not a PDF, is too large, cannot be read or
-has no text, or if there are too many files.
 
 ## Logging and tracing
 
@@ -279,14 +258,14 @@ All in `scripts/`; the read-only ones never write to ChromaDB.
 
 ```
 main.py                 FastAPI app, startup (models, warm-up), request-id middleware
-src/api/                routes (/api/ask, /api/ask/attachment, ...) and schemas
+src/api/                routes (/api/ask, ...) and schemas
 src/retrieval/          hybrid retrieval, reranking, multi-part pipeline, answer guards
 src/prompts/            prompts for the language model
 src/llm/                vLLM client and device selection
 src/embeddings/         bge-m3 setup
 src/vectordb/           ChromaDB client
 src/ingestion/          crawling, chunking of web pages and PDFs, ingestion
-src/services/           PDF attachments, GPA conversion
+src/services/           GPA conversion
 src/utils/              logging, request ids
 rag-chat-ui/            React frontend (built into static/)
 data_sources.yaml       seed pages

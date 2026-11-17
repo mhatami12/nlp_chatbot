@@ -9,7 +9,6 @@
 # Call hierarchy (file:line as of 2026-10-13; in IPython,  fn??  shows the current source):
 #
 #   ask()                                    src/api/routes/ask.py:243 -> _answer() :178
-#     (ask_with_attachment() :254: the same, plus the PDF text -> answer_question(attachment_text=...))
 #   ├─ get_collection()                      src/vectordb/chroma_client.py:60
 #   ├─ try_answer_gpa_conversion()           src/services/gpa_conversion.py:122
 #   ├─ ensure_ingested()                     src/ingestion/ingestion.py:366      (NOT run here: can rebuild the shared DB)
@@ -103,10 +102,6 @@ Questions about my late arrival:
 Questions about my study plan:
 3. In which semester is Applied Linguistics usually offered?"""
 K = settings.default_k          # AskRequest.k default (src/api/schemas.py)
-# text of an attached PDF, as POST /api/ask/attachment passes it (None = no attachment):
-# from src.services.attachments import validate_and_extract_pdf
-# ATTACHMENT_TEXT = validate_and_extract_pdf("x.pdf", "application/pdf", open("x.pdf", "rb").read())
-ATTACHMENT_TEXT = None
 
 
 # %% [2] ask() -> _answer()  src/api/routes/ask.py:243 / :178
@@ -222,7 +217,7 @@ for sq in sub_questions:
         print(f"Q{sq.label}: no context, no model call")
         continue
     for part in question_parts(sq.text):
-        prompt = build_subquestion_prompt(sq.text, sq.hits, part, ATTACHMENT_TEXT)
+        prompt = build_subquestion_prompt(sq.text, sq.hits, part)
         reply = _chat(prompt).strip()
         print(f"Q{sq.label} part: {part}\n   -> {reply}")
         if SUBQUESTION_NOT_ANSWERED in reply:
@@ -405,7 +400,7 @@ from src.retrieval.retrieval import (
     _strip_urls_from_text,
     _strip_fabricated_amounts, _strip_fabricated_ects_conversion, _strip_false_acknowledgment_of_user_details)
 
-chat_prompt = build_prompt(QUESTION, hits, ATTACHMENT_TEXT)
+chat_prompt = build_prompt(QUESTION, hits)
 raw_answer = _chat(chat_prompt)
 print("model:", raw_answer)
 if SUBQUESTION_NOT_ANSWERED in raw_answer:
@@ -460,7 +455,7 @@ for i, cited in enumerate(_select_cited_sources(result, primary), 1):
 # %% [15] check: the real answer_question() must give the same answer (do_sample=False)
 from src.retrieval.retrieval import answer_question
 
-real = answer_question(collection, QUESTION, K, attachment_text=ATTACHMENT_TEXT)
+real = answer_question(collection, QUESTION, K)
 print("same answer as the walkthrough:", real.answer == final_answer)
 if real.answer != final_answer:
     print("\n--- real answer_question():\n" + real.answer)
