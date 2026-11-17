@@ -13,4 +13,5 @@ export const strings = {
   errorMessage: "Couldn't reach the assistant. Try again.",
   sourceSiteName: 'Trier University',
   send: 'Send',
+  newLineHint: 'Enter to send, Shift+Enter for a new line',
 };

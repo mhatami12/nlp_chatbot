@@ -15,6 +15,7 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
   const [error, setError] = useState('');
   const [chips, setChips] = useState(t.chips);
   const threadRef = useRef(null);
+  const inputRef = useRef(null);
   const bottomRef = useRef(null);
   // Whether the thread is scrolled at (or near) the bottom - auto-scroll
   // only follows new/growing content while this is true, so a user who has
@@ -169,6 +170,29 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
     submitQuestion(chipText);
   };
 
+  // Enter sends the question; Shift+Enter inserts a line break (the textarea's own default,
+  // so it works the same on Windows, macOS and Linux). e.key is 'Enter' for both the main
+  // Enter/Return key and the numeric keypad's Enter on every layout. Ctrl+Enter (Windows/Linux)
+  // and Cmd+Enter (macOS) also send. While an input method (IME, e.g. Chinese, Japanese or
+  // Korean) is still composing a word, Enter only confirms that word and must not send:
+  // isComposing covers modern browsers, keyCode 229 covers Safari, which reports the
+  // confirming Enter after composition has already ended.
+  const handleInputKeyDown = (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.altKey) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    submitQuestion(query);
+  };
+
+  // The textarea grows with its text (up to the max-height in index.css, then it scrolls)
+  // and shrinks back to one line once the question is sent and the box is cleared.
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [query]);
+
   const isLoading = status === 'loading';
 
   return (
@@ -225,12 +249,17 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
       )}
 
       <form className="search-bar" onSubmit={handleSubmit}>
-        <input
-          type="text"
+        <textarea
+          ref={inputRef}
+          rows={1}
           maxLength={1500}
           placeholder={t.inputPlaceholder}
+          aria-label={t.inputPlaceholder}
+          title={t.newLineHint}
+          enterKeyHint="send"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={handleInputKeyDown}
           disabled={isLoading}
         />
         <span className="rag-badge">RAG</span>

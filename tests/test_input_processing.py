@@ -42,3 +42,8 @@ def test_real_questions_are_not_rejected():
         "My GPA is 3.4 out of 4.0, what is it in the German system?",
     ]:
         assert ip.meaningless_reason(ip.sanitize_query(question)) is None, question
+
+
+def test_sanitize_keeps_the_line_breaks_typed_with_shift_enter():
+    text = "I want to apply.\r\n1.   When can I apply?  \n\n\n\n2.\tIs there an interview?"
+    assert ip.sanitize_query(text) == "I want to apply.\n1. When can I apply?\n\n2. Is there an interview?"
