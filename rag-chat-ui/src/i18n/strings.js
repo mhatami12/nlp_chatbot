@@ -14,4 +14,8 @@ export const strings = {
   sourceSiteName: 'Trier University',
   send: 'Send',
   newLineHint: 'Enter to send, Shift+Enter for a new line',
+  openLink: 'opens in a new tab',
+  // shown above every row of source links in an answer
+  verifyLink: 'Check the link below to verify the provided information:',
+  verifyLinks: 'Check the links below to verify the provided information:',
 };

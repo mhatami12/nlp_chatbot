@@ -111,9 +111,49 @@ body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* links inside an answer: blue, underlined, an "opens in a new tab" icon and a hover
+   background, so they read as links at a glance */
 .message-link {
   color: var(--uni-blue);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
   word-break: break-all;
+  border-radius: 4px;
+  padding: 0 2px;
+  transition: background-color 0.15s ease;
+}
+.message-link:hover,
+.message-link:focus-visible {
+  background: #eaf2fa;
+  text-decoration-thickness: 2px;
+}
+.message-link:focus-visible {
+  outline: 2px solid var(--uni-blue);
+  outline-offset: 1px;
+}
+.message-link-icon {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-left: 3px;
+}
+/* source chips are links too: blue label and the same icon */
+.source-chip-arrow {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+/* "Check the link below to verify ..." above every row of source links */
+.source-block {
+  display: block;
+}
+.source-hint {
+  display: block;
+  margin-top: 10px;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--muted);
+  white-space: normal;
 }
 /* one row of source chips: under an answer, or a multi-part item's "Source:" lines */
 .source-chips {
@@ -146,7 +186,7 @@ body {
   border-radius: 15px;
   border: 1px solid var(--line);
   background: #fff;
-  color: var(--muted);
+  color: var(--uni-blue);
   font-size: 12px;
   font-weight: 500;
   text-decoration: none;
@@ -154,7 +194,7 @@ body {
 }
 .source-chip:hover {
   background: var(--mist);
-  border-color: #c4cbd1;
+  border-color: var(--uni-blue);
   color: var(--uni-blue);
 }
 .source-chip-icon {

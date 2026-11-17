@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { ExternalLink, Plus } from 'lucide-react';
 import MessageText from './MessageText';
 
 // 8 hex characters, the same form as the ids the server creates. crypto.getRandomValues also
@@ -193,6 +193,9 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
     el.style.height = `${el.scrollHeight}px`;
   }, [query]);
 
+  // the sentence above a row of source links (singular or plural)
+  const verifyHint = (count) => (count > 1 ? t.verifyLinks : t.verifyLink);
+
   const isLoading = status === 'loading';
 
   return (
@@ -216,9 +219,17 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
           {messages.map((message, index) => (
             <div key={index} className={`message message-${message.role}`}>
               {message.role === 'assistant' ? (
-                <MessageText text={message.text} siteName={t.sourceSiteName} />
+                <MessageText
+                  text={message.text}
+                  siteName={t.sourceSiteName}
+                  openLinkLabel={t.openLink}
+                  verifyHint={verifyHint}
+                />
               ) : (
                 <div className="message-text">{message.text}</div>
+              )}
+              {message.role === 'assistant' && message.sources?.length > 0 && (
+                <div className="source-hint">{verifyHint(message.sources.length)}</div>
               )}
               {message.role === 'assistant' && message.sources?.length > 0 && (
                 <div className="source-chips">
@@ -229,10 +240,11 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
                       href={source.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      title={source.title}
+                      title={`${source.title} (${t.openLink})`}
                     >
                       <img src="/uni-trier-logo.jpg" alt="" className="source-chip-icon" />
                       <span>{message.sources.length > 1 ? `${t.sourceSiteName} ${i + 1}` : t.sourceSiteName}</span>
+                      <ExternalLink size={12} className="source-chip-arrow" aria-hidden="true" />
                     </a>
                   ))}
                 </div>
