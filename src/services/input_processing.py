@@ -14,7 +14,7 @@ def _clean_segment(text: str) -> str:
     text = html.unescape(text)
     text = BeautifulSoup(text, "html.parser").get_text(" ")
     text = DISALLOWED_CHARS.sub(" ", text)
-    return re.sub(r"\s+", " ", text)
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def sanitize_query(text: str) -> str:
@@ -27,7 +27,16 @@ def sanitize_query(text: str) -> str:
         parts.append(f" {url} ")
         position = match.start() + len(url)
     parts.append(_clean_segment(text[position:]))
-    return re.sub(r"\s+", " ", "".join(parts)).strip()
+    return _normalize_whitespace("".join(parts))
+
+
+def _normalize_whitespace(text: str) -> str:
+    """Spaces, tabs and other whitespace -> one space; the line breaks the user typed
+    (Shift+Enter in the chat box) are kept, at most one empty line in a row."""
+    text = re.sub(r"[^\S\n]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 
 # a letter of any language (not a digit, not "_")
