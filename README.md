@@ -204,7 +204,7 @@ The example questions shown on the empty chat page.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `query` | string | yes | The question (min length 1) |
+| `query` | string | yes | The question, 1 to 1500 characters (`MAX_QUERY_CHARS` in `src/api/schemas.py`) |
 | `k` | int | no | Chunks after reranking, `1 <= k <= 20`, default `CHATBOT_DEFAULT_K` |
 
 ```bash
