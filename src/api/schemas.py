@@ -7,7 +7,7 @@ from src.config import settings
 from src.services.input_processing import meaningless_reason, sanitize_query
 
 
-MAX_QUERY_CHARS = 5000
+MAX_QUERY_CHARS = 1500
 
 
 def clean_question(value: str) -> str:
