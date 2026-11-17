@@ -189,7 +189,12 @@ def test_not_covered_answer_has_no_chip():
          patch("src.api.routes.ask.answer_question", return_value=result):
         response = client.post("/api/ask", json={"query": "Can I bring my dog to the exam?"})
     assert response.status_code == 200
-    assert response.json()["answer"].endswith("Admission Office: admission@uni-trier.de")
+    answer = response.json()["answer"]
+    assert answer.startswith(NOTHING_COVERED_TEXT)
+    assert "Admission Office: admission@uni-trier.de" in answer
+    # the default contact from data_sources.yaml is added under the not-covered text
+    assert "Dr. Simon Werner" in answer
+    assert answer.endswith("studienangebot/studienberatung")
     assert response.json()["source"] is None and response.json()["primary_source"] is None
 
 

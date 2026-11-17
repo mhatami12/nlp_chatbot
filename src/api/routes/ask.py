@@ -18,6 +18,7 @@ from src.retrieval.multipart import (
 )
 from src.retrieval.retrieval import EmptyCollectionError, answer_question
 from src.retrieval.spelling import correct_typos
+from src.services.default_contact import with_default_contact
 from src.services.gpa_conversion import try_answer_gpa_conversion
 from src.vectordb.chroma_client import get_collection
 
@@ -185,19 +186,23 @@ def _answer(query: str, k: int) -> AskResponse:
             len(result.sources),
             result.categories_used,
         )
+        nothing_covered = result.answer == NOTHING_COVERED_TEXT
         primary_source = (
             None
-            if result.multipart or result.answer == NOTHING_COVERED_TEXT
+            if result.multipart or nothing_covered
             else _select_primary_source(result, retrieval_query)
         )
         cited_sources = _select_cited_sources(result, primary_source)
-        if (programme_name_left_out and not result.multipart and result.answer != NOTHING_COVERED_TEXT
+        if (programme_name_left_out and not result.multipart and not nothing_covered
                 and settings.programme_page_url not in {c.url for c in cited_sources}):
             cited_sources.append(PrimarySource(title=settings.programme_page_url,
                                                url=settings.programme_page_url, category="programs"))
+        # the question matched nothing: add the study advisor (data_sources.yaml
+        # "default contact", see src/services/default_contact.py) so the user has someone to ask
+        answer = with_default_contact(result.answer) if nothing_covered else result.answer
         ask_response = AskResponse(
             question=query,
-            answer=result.answer,
+            answer=answer,
             prompt=result.prompt,
             sources=result.sources,
             primary_source=primary_source,
