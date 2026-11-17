@@ -362,18 +362,18 @@ def test_a_qa_entry_without_its_own_link_gets_no_chip():
     assert body["primary_source"] is None and body["cited_sources"] == []
 
 
-def test_query_longer_than_5000_chars_is_rejected():
+def test_query_longer_than_1500_chars_is_rejected():
     from fastapi.testclient import TestClient
     from main import app
 
-    response = TestClient(app).post("/api/ask", json={"query": "a" * 5001})
+    response = TestClient(app).post("/api/ask", json={"query": "a" * 1501})
     assert response.status_code == 422
 
 
-def test_attachment_query_longer_than_5000_chars_is_rejected():
+def test_attachment_query_longer_than_1500_chars_is_rejected():
     response = TestClient(app).post(
         "/api/ask/attachment",
-        data={"query": "a" * 5001},
+        data={"query": "a" * 1501},
         files={"files": ("test.pdf", b"pdf", "application/pdf")},
     )
     assert response.status_code == 422
