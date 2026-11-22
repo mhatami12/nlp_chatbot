@@ -25,16 +25,26 @@ body {
   height: 100vh;
 }
 
-/* permanent "please verify" reminder on the left of the chat (ValidationNotice.jsx);
-   on narrow screens it becomes a strip above the chat, see the media query below */
-.validation-panel {
+/* side panel on the left of the chat (App.jsx): "New chat" at the top, the permanent
+   "please verify" reminder (ValidationNotice.jsx) at the bottom, in every browser and window
+   size; a very short window scrolls the panel, not the page. On narrow screens it is a strip
+   above the chat instead, away from the input box (see the media queries below). */
+.side-panel {
   width: 240px;
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  overflow-y: auto;
   background: var(--mist);
   border-right: 1px solid var(--line);
   padding: 20px 16px;
 }
 .validation-notice {
+  /* pushes the reminder to the bottom; unlike justify-content: flex-end, the top stays
+     reachable when a short window makes the panel scroll */
+  margin-top: auto;
   padding: 10px 12px;
   border: 1px solid #e8c77a;
   border-left: 4px solid #d99a00;
@@ -55,13 +65,60 @@ body {
   margin: 0;
 }
 
-/* "New chat": clears the conversation (shown once there is one) */
-.new-chat-btn {
-  position: absolute;
-  top: 20px;
-  left: 24px;
+/* top of the side panel: the blue university emblem (links to uni-trier.de), then "New chat" */
+.side-panel-top {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+}
+.uni-logo {
   display: flex;
   align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
+.uni-logo img {
+  display: block;
+  flex-shrink: 0;
+  width: auto;
+  height: 48px;
+}
+/* "Universität Trier" in the style of the university logo: "Universität" bold and dark,
+   "Trier" in the university blue; the programme name below it */
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.brand-name {
+  font-size: 17px;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.brand-uni {
+  font-weight: 700;
+  color: var(--ink);
+}
+.brand-trier {
+  font-weight: 400;
+  color: var(--uni-blue);
+}
+.brand-sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.25;
+  color: var(--muted);
+}
+
+/* "New chat" at the top of the side panel: clears the conversation (shown once there is one) */
+.new-chat-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   gap: 6px;
   background: var(--paper);
   color: var(--ink);
@@ -71,7 +128,6 @@ body {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  z-index: 5;
 }
 .new-chat-btn:hover {
   background: var(--mist);
@@ -89,8 +145,6 @@ body {
 }
 .main.chat-active {
   justify-content: flex-start;
-  /* room for the "New chat" button above the thread */
-  padding-top: 72px;
 }
 .headline {
   font-size: 26px;
@@ -333,19 +387,65 @@ body {
   color: var(--uni-blue);
 }
 
+/* medium windows (small laptops, tablets in landscape): a narrower panel leaves more
+   room for the chat */
+@media (max-width: 1100px) {
+  .side-panel {
+    width: 200px;
+    padding: 16px 12px;
+  }
+  .uni-logo img {
+    height: 40px;
+  }
+  .brand-name {
+    font-size: 15px;
+  }
+  .brand-sub {
+    font-size: 10.5px;
+  }
+}
+
 @media (max-width: 768px) {
   #root {
     flex-direction: column;
   }
-  .validation-panel {
+  .side-panel {
     width: 100%;
+    overflow-y: visible;
+    gap: 8px;
     padding: 8px 12px;
     border-right: none;
     border-bottom: 1px solid var(--line);
   }
+  /* emblem on the left, "New chat" on the right, the reminder below them */
+  .side-panel-top {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .uni-logo img {
+    height: 36px;
+  }
+  .brand-name {
+    font-size: 16px;
+  }
+  .brand-sub {
+    margin-top: 2px;
+    font-size: 11px;
+  }
+  /* title and text in one flowing paragraph, so the strip above the chat stays low */
   .validation-notice {
     padding: 6px 10px;
     font-size: 11.5px;
+  }
+  .validation-notice-title {
+    display: inline-flex;
+    vertical-align: middle;
+    margin: 0 6px 0 0;
+  }
+  .validation-notice-text {
+    display: inline;
   }
   .main {
     min-height: 0;
@@ -373,11 +473,32 @@ body {
 }
 
 @media (max-width: 480px) {
+  /* phones: a smaller emblem, and "New chat" becomes a "+" button (the label stays for screen
+     readers and as a tooltip), so the strip above the chat stays low */
+  .uni-logo img {
+    height: 32px;
+  }
+  .uni-logo {
+    gap: 8px;
+  }
+  .brand-name {
+    font-size: 15px;
+  }
+  .side-panel .new-chat-btn {
+    flex-shrink: 0;
+    width: 44px;
+    padding: 0;
+  }
+  .side-panel .new-chat-btn span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
   .main {
     padding: 16px;
-  }
-  .main.chat-active {
-    padding-top: 72px;
   }
   .headline {
     font-size: 22px;
@@ -398,10 +519,6 @@ body {
   }
   .chip {
     font-size: 12px;
-  }
-  .new-chat-btn {
-    top: 12px;
-    left: 12px;
   }
   .message {
     max-width: 90%;
