@@ -4,13 +4,18 @@ When nothing in the sources matches a question, the reply is the fixed not-cover
 (multipart.NOTHING_COVERED_TEXT). This module adds the study advisor to that reply, so the
 user always gets a person and a link to turn to instead of a dead end.
 
-The contact comes from the data_sources.yaml entry with `category: default contact`:
-its `url` is the advisor's contact page and `contact_name` the advisor's name, e.g.
+The contact comes from the data_sources.yaml entry marked `default_contact: true`
+(older files: `category: default contact`): its `url` is the advisor's contact page and
+`contact_name` the advisor's name, e.g.
 
   - url: https://www.uni-trier.de/.../studienberatung
-    category: default contact
+    category: contact
+    default_contact: true
     label: Study advisory for Computer Linguistics and Digital Humanities, ...
     contact_name: Dr. Simon Werner
+
+With the flag the page keeps a normal category, so it is also ingested and found like
+every other source.
 
 Change the contact there; no code change is needed."""
 import logging
@@ -38,7 +43,7 @@ class DefaultContact:
 
 @lru_cache(maxsize=4)
 def load_default_contact(path: Path | None = None) -> DefaultContact | None:
-    """The first data_sources.yaml entry with category "default contact", or None if
+    """The first data_sources.yaml entry marked as default contact, or None if
     there is none (or the file is missing). Cached: the file is read once per path."""
     path = path or settings.data_sources_file
     if not path.exists():
@@ -48,7 +53,8 @@ def load_default_contact(path: Path | None = None) -> DefaultContact | None:
     for entry in data.get("sources") or []:
         if not isinstance(entry, dict) or not entry.get("url"):
             continue
-        if str(entry.get("category", "")).strip().lower() != DEFAULT_CONTACT_CATEGORY:
+        flagged = entry.get("default_contact") is True
+        if not flagged and str(entry.get("category", "")).strip().lower() != DEFAULT_CONTACT_CATEGORY:
             continue
         contact = DefaultContact(
             name=str(entry.get("contact_name") or FALLBACK_CONTACT_NAME).strip(),
