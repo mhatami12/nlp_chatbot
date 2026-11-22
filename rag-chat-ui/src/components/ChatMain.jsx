@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ExternalLink, Plus } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 import MessageText from './MessageText';
 
 // 8 hex characters, the same form as the ids the server creates. crypto.getRandomValues also
@@ -9,7 +9,7 @@ function newRequestId() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
+function ChatMain({ t, messages, setMessages, conversationId }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('idle'); // idle | loading | result | error
   const [error, setError] = useState('');
@@ -200,13 +200,6 @@ function ChatMain({ t, messages, setMessages, conversationId, onNewChat }) {
 
   return (
     <main className={`main${isEmpty ? '' : ' chat-active'}`}>
-      {!isEmpty && (
-        <button type="button" className="new-chat-btn" onClick={onNewChat}>
-          <Plus size={16} aria-hidden="true" />
-          <span>{t.newChat}</span>
-        </button>
-      )}
-
       {isEmpty && (
         <>
           <div className="headline">{t.headline}</div>

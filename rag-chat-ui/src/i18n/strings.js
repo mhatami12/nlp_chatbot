@@ -1,5 +1,6 @@
 export const strings = {
   newChat: 'New chat',
+  programmeName: 'Natural Language Processing',
   headline: 'How can I help?',
   subtitle:
     'Ask me about study documents, examination regulations, and deadlines at Trier University.',
