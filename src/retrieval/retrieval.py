@@ -637,6 +637,17 @@ def _node_to_source_hit(node_with_score: NodeWithScore) -> SourceHit:
     )
 
 
+def _filter_reranked_nodes(nodes: list[NodeWithScore], query_bundle: QueryBundle) -> list[NodeWithScore]:
+    # distance threshold first, category filter second: the category filter falls back to all
+    # nodes only when none matches, so filtering by category first could keep only matching but
+    # distant chunks and drop the one close chunk ("Is TOEFL accepted?" was filtered to
+    # "admission" and lost the English proficiency page at distance 0.415, 2026-11-22)
+    nodes = DistanceThresholdPostprocessor(
+        max_distance=settings.max_retrieval_distance
+    ).postprocess_nodes(nodes, query_bundle)
+    return CategoryFilterPostprocessor().postprocess_nodes(nodes, query_bundle)
+
+
 def retrieve(
     collection: "chromadb.Collection", question: str, k: int | None = None
 ) -> tuple[list[SourceHit], list[str]]:
@@ -653,10 +664,7 @@ def retrieve(
     reranked_nodes = _rerank_nodes(question, candidate_nodes, top_n=k)
 
     categories_used = _detect_question_categories(question)
-    nodes = CategoryFilterPostprocessor().postprocess_nodes(reranked_nodes, query_bundle)
-    nodes = DistanceThresholdPostprocessor(
-        max_distance=settings.max_retrieval_distance
-    ).postprocess_nodes(nodes, query_bundle)
+    nodes = _filter_reranked_nodes(reranked_nodes, query_bundle)
 
     hits = [_node_to_source_hit(n) for n in nodes]
     logger.info(

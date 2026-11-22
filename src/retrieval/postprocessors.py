@@ -20,7 +20,7 @@ VECTOR_DISTANCE_METADATA_KEY = "_vector_distance"
 QUESTION_CATEGORY_KEYWORDS = {
     "admission": r"(apply|application|enroll|enrolment|admission|admit|accepted?|required?|prerequisite)",
     "programs": r"(program|study|master|bachelor|degree|course|curriculum)",
-    "requirements": r"(requirement|prerequisite|english|language|proficiency|qualify|qualification)",
+    "requirements": r"(requirement|prerequisite|english|language|proficiency|qualify|qualification|toefl|ielts|cambridge|duolingo|\bcefr\b|\bc1\b|\bpte\b)",
     "tuition": r"(tuition|fee|cost|price|payment|financial|scholarship|grant)",
     "campus_life": r"(campus|accommodation|housing|student|dormitor|life|activity)",
     "research": r"(research|project|thesis|dissertation|publication)",

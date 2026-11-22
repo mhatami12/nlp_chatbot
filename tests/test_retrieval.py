@@ -887,3 +887,51 @@ def test_the_programme_name_does_not_make_a_question_a_language_requirements_que
         assert "contact" in categories
     # a real language question still is one
     assert "requirements" in _detect_question_categories("Which English language tests do you accept?")
+
+
+from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode  # noqa: E402
+
+from src.retrieval.postprocessors import VECTOR_DISTANCE_METADATA_KEY  # noqa: E402
+from src.retrieval.retrieval import _filter_reranked_nodes  # noqa: E402
+
+
+def _node(category: str, distance: float) -> NodeWithScore:
+    metadata = {"category": category, VECTOR_DISTANCE_METADATA_KEY: distance}
+    return NodeWithScore(node=TextNode(text=category, metadata=metadata), score=1.0)
+
+
+def test_language_test_names_make_a_question_a_requirements_question():
+    for question in ["is toefl accepted?", "do you accept ielts?", "is cambridge c1 enough?"]:
+        assert "requirements" in _detect_question_categories(question)
+
+
+def test_a_close_chunk_of_another_category_is_not_lost_to_distant_matching_chunks():
+    # 2026-11-22 "Is TOEFL accepted?": only "admission" was detected; the English proficiency
+    # page (requirements, 0.415) was dropped and the admission chunks were all above 0.45
+    close = _node("requirements", 0.415)
+    distant = [_node("admission", 0.47), _node("admission", 0.50)]
+    kept = _filter_reranked_nodes([close, *distant], QueryBundle("accepted?"))
+    assert kept == [close]
+
+
+def test_category_filter_still_applies_among_close_chunks():
+    matching, other = _node("admission", 0.40), _node("campus_life", 0.41)
+    assert _filter_reranked_nodes([other, matching], QueryBundle("how do i apply?")) == [matching]
+
+
+def test_a_test_missing_from_the_accepted_list_is_answered_with_the_list():
+    # 2026-11-22 "Is a Duolingo English Test accepted?" got NOT_ANSWERED; the prompt now asks for
+    # a not-included sentence plus the accepted tests, and that answer must survive grounding
+    from src.prompts.prompts import NOT_IN_ACCEPTED_LIST_RULE, build_subquestion_prompt
+    context = ("The following tests are accepted as proof of English proficiency:\n"
+               "- IELTS / IELTS Academic Online (total score of at least 6.5 points)\n"
+               "- Cambridge Certificate in Advanced English (CAE)")
+    hits = [SourceHit(text=context, source="english", distance=1.0)]
+    for prompt in (build_prompt("Is a Duolingo English Test accepted?", hits),
+                   build_subquestion_prompt("Is a Duolingo English Test accepted?", hits)):
+        assert NOT_IN_ACCEPTED_LIST_RULE in prompt.system
+    reply = ("The available sources do not include the Duolingo English Test among the accepted tests.\n"
+             "- IELTS / IELTS Academic Online (total score of at least 6.5 points)\n"
+             "- Cambridge Certificate in Advanced English (CAE)")
+    assert grounded_lines(reply, context, question="Is a Duolingo English Test accepted?") == reply
+

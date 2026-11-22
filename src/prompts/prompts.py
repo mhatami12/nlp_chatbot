@@ -9,6 +9,17 @@ logger = logging.getLogger(__name__)
 # The model's reply when the context does not answer the question at all.
 SUBQUESTION_NOT_ANSWERED = "NOT_ANSWERED"
 
+# 2026-11-22 "Is a Duolingo English Test accepted?" got NOT_ANSWERED although the context had the
+# full list of accepted tests. The sentence form passes grounding as a not-covered statement
+# (_NOT_COVERED_STATEMENT in multipart.py); "No, ..." would be dropped by the yes/no guard.
+NOT_IN_ACCEPTED_LIST_RULE = (
+    "If the user asks whether one specific item (for example a test, certificate, document or "
+    "degree) is accepted, and the context lists the accepted items but that item is not among them, "
+    f"do not reply {SUBQUESTION_NOT_ANSWERED}. Write one sentence of the form 'The available sources "
+    "do not include <the item> among the accepted <items>.' and then name every accepted item from "
+    "the context, copied word for word.\n"
+)
+
 
 def _chunk_order(chunk_id: str) -> list:
     """Sort key for chunk ids of one page: '..._s1_002' < '..._s1_010', '..._chunk2' < '..._chunk10'."""
@@ -77,6 +88,7 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
         "source — do not silently ignore relevant details just because they come from a different source. "
         "Keep each source's facts clearly attributed to its own scenario rather than blending different "
         "scenarios into one rule. Do not mention the source numbers in your answer.\n"
+        + NOT_IN_ACCEPTED_LIST_RULE +
         "If the context does not contain the answer to the question at all, reply with exactly: "
         f"{SUBQUESTION_NOT_ANSWERED}\n"
         "If it contains only part of the answer, give that part and say explicitly what the context does not cover; do not guess.\n"
@@ -136,6 +148,7 @@ def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str
         "one group of them (for example a requirement for all applicants when the question asks about "
         "applicants from one country): give that rule, then add one sentence of the form 'The available "
         "sources do not mention <the specific case in the question>.'\n"
+        + NOT_IN_ACCEPTED_LIST_RULE +
         f"If the context does not answer the question, reply with exactly: {SUBQUESTION_NOT_ANSWERED}\n"
         "Otherwise reply with at most three sentences: first the direct answer, then at most two "
         "short explanations - if the context names a person or office to contact, include it. "
