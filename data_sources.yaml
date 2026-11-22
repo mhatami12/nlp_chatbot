@@ -8,6 +8,9 @@ sources:
   - url: https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii/faecher/computerlinguistik-und-digital-humanities/studium/studienangebot/natural-language-processing-master
     category: programs
     label: NLP master's program overview
+  - url: https://www.uni-trier.de/en/studium/studienangebot/studiengaenge-von-a-z/english-taught-masters-courses/natural-language-processing-master-of-science-1-subject-study-information-en
+    category: programs
+    label: NLP master's study information (programme co-ordinator)
   - url: https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/ORDNUNGEN/PruefungsO/2-MA/FPO_MA/FPO_MA_NatLangProcessing/FPO_MA_NatLangProcessing_1F/FPO_MA_NatLangProc_1F_2020/3_LF_FPO_MSc_NatLanguageProcessing_1F_2026-02-24.pdf
     category: programs
     label: NLP master's subject regulations

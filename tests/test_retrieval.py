@@ -872,3 +872,18 @@ def test_a_list_lead_in_with_a_number_or_a_yes_no_is_still_dropped():
         ("Yes, you can take all modules online:", "Can I take the modules online?"),
     ]:
         assert grounded_lines(lead_in + item, MODULE_LIST_CHUNK_TEXT, question=question) == ""
+
+
+from src.retrieval.postprocessors import _detect_question_categories  # noqa: E402
+
+
+def test_the_programme_name_does_not_make_a_question_a_language_requirements_question():
+    # "Natural Language Processing" contains "language"; 2026-11-22 the advisor question was
+    # filtered down to English-proficiency chunks
+    for question in ["give me Natural Language Processing advisor of university of trier",
+                     "give me nlp advisor of university of trier"]:
+        categories = _detect_question_categories(question)
+        assert "requirements" not in categories
+        assert "contact" in categories
+    # a real language question still is one
+    assert "requirements" in _detect_question_categories("Which English language tests do you accept?")
