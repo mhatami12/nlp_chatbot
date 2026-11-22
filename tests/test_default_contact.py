@@ -32,6 +32,21 @@ def test_entry_is_found_by_its_category(tmp_path):
     assert load_default_contact(path) == DefaultContact(name="Dr. Jane Doe", url="https://example.com/advisor")
 
 
+def test_entry_is_found_by_its_flag_and_keeps_its_own_category(tmp_path):
+    path = tmp_path / "sources.yaml"
+    path.write_text(
+        "sources:\n"
+        "  - url: https://example.com/admission\n"
+        "    category: admission\n"
+        "  - url: https://example.com/advisor\n"
+        "    category: contact\n"
+        "    default_contact: true\n"
+        "    contact_name: Dr. Jane Doe\n",
+        encoding="utf-8",
+    )
+    assert load_default_contact(path) == DefaultContact(name="Dr. Jane Doe", url="https://example.com/advisor")
+
+
 def test_no_entry_or_no_file_gives_none(tmp_path):
     path = tmp_path / "sources.yaml"
     path.write_text("sources:\n  - url: https://example.com/a\n    category: admission\n", encoding="utf-8")
