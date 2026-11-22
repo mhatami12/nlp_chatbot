@@ -1,7 +1,3 @@
-"""Custom LlamaIndex NodePostprocessors for the retrieval pipeline
-(src/retrieval/retrieval.py): category filtering and distance-threshold
-cutoff, since LlamaIndex's default query engine doesn't replicate either.
-"""
 import logging
 import re
 from typing import Optional
@@ -28,16 +24,16 @@ QUESTION_CATEGORY_KEYWORDS = {
     "tuition": r"(tuition|fee|cost|price|payment|financial|scholarship|grant)",
     "campus_life": r"(campus|accommodation|housing|student|dormitor|life|activity)",
     "research": r"(research|project|thesis|dissertation|publication)",
-    "contact": r"(contact|phone|email|address|office|help|support|faq|question)",
+    "contact": r"(contact|phone|email|address|office|help|support|faq|question|advis|co-?ordinat)",
 }
 
 
-def _detect_question_categories(question: str) -> list[str]:
-    """Detects relevant categories from the question text.
+_PROGRAMME_NAME = re.compile(r"natural\s+language\s+processing|\bnlp\b", re.IGNORECASE)
 
-    Returns a list of categories in order of relevance.
-    """
-    question_lower = question.lower()
+
+def _detect_question_categories(question: str) -> list[str]:
+
+    question_lower = _PROGRAMME_NAME.sub(" ", question).lower()
     detected_categories = []
 
     for category, pattern in QUESTION_CATEGORY_KEYWORDS.items():
@@ -53,24 +49,6 @@ def _detect_question_categories(question: str) -> list[str]:
 
 
 class DistanceThresholdPostprocessor(BaseNodePostprocessor):
-    """Drops nodes whose real cosine distance exceeds max_distance - the same
-    cutoff settings.max_retrieval_distance enforces, so a poor semantic match
-    doesn't get forced into context just to fill out top-k.
-
-    Reads the distance from node.metadata[VECTOR_DISTANCE_METADATA_KEY] rather
-    than node.score. ChromaVectorStore encodes similarity as exp(-distance)
-    (see llama_index/vector_stores/chroma/base.py: `similarity_score =
-    math.exp(-distance)`), but by the time a node reaches this postprocessor
-    it has typically been through QueryFusionRetriever (overwrites .score with
-    a fused relative-score) and CrossEncoder reranking (overwrites .score
-    again with a relevance score) - neither is a distance, so the original
-    value has to have been captured off VectorIndexRetriever's raw output
-    ahead of time and carried through in metadata (see
-    VectorDistanceTaggingRetriever in src/retrieval/retrieval.py) rather than
-    read from .score here. A node with no stashed distance - a keyword-only
-    match that never appeared in the vector leg - has nothing to threshold
-    against and is kept rather than dropped.
-    """
 
     max_distance: float = Field(default=settings.max_retrieval_distance)
 
@@ -90,16 +68,6 @@ class DistanceThresholdPostprocessor(BaseNodePostprocessor):
 
 
 class CategoryFilterPostprocessor(BaseNodePostprocessor):
-    """Keeps only nodes whose metadata["category"] matches a category
-    detected in the question, falling back to the unfiltered node set if
-    that would eliminate everything.
-
-    Architectural note: this filters *after* retrieval (narrowing what was
-    already found) rather than as a `where` clause during the ANN query
-    itself. A category-relevant chunk that didn't make the top-k*2
-    vector/keyword candidates won't be rescued by this postprocessor the
-    way a category-scoped ANN query could surface it directly.
-    """
 
     @classmethod
     def class_name(cls) -> str:
