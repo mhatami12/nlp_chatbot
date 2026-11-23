@@ -240,6 +240,40 @@ python -m pytest
 
 The tests do not contact the ChromaDB or vLLM server.
 
+## Running the test questions
+
+`loadtest/run_questions.py` sends every question of a CSV file to a running chatbot and saves each
+answer next to its question. It only needs the Python standard library.
+
+1. Start the app (see Setup or Running with Docker), or use the server URL.
+2. Run the script from the project root:
+
+```bash
+# local app, one question at a time
+python loadtest/run_questions.py
+
+# server, 10 questions at a time
+python loadtest/run_questions.py --url http://<server-ip>:8000 --concurrency 10
+
+# also record vLLM's GPU use while the questions run
+python loadtest/run_questions.py --url http://<server-ip>:8000 --concurrency 10 \
+    --metrics-url http://<server-ip>:8010/metrics
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--url` | `http://127.0.0.1:8000` | chatbot to ask |
+| `--input` | `loadtest/load_test_questions_300.csv` | CSV with a `query` column (and optionally `id`) |
+| `--output` | `loadtest/answers/answers_<date>_<time>.csv` | where the answers are saved |
+| `--concurrency` | `1` | questions sent at the same time |
+| `--timeout` | `180` | seconds to wait for one answer |
+| `--metrics-url` | none | vLLM `/metrics`; saves `<output>_gpu.csv` (requests running/waiting, KV cache use) |
+
+The output CSV has the columns `id, query, answer, sources, status, seconds, request_id`, in the
+order of the input, and the script prints a summary of the response times at the end. To see how
+an answer was produced, look up its request id in the log: `grep <request_id> logs/app.log` (local)
+or `grep <request_id> var/logs/app.log` (Docker).
+
 ## Useful scripts
 
 All in `scripts/`; the read-only ones never write to ChromaDB.
