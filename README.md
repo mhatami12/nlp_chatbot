@@ -176,7 +176,7 @@ All settings are environment variables prefixed with `CHATBOT_` (or lines in `.e
 | `CHATBOT_CRAWL_EXCLUDED_URLS` | 3 paths of unrelated departments | URL parts that are not crawled |
 | `CHATBOT_LOG_DIR` | `./logs` | Log files (rotated daily) |
 | `CHATBOT_LOG_LEVEL` | `INFO` | Log level |
-| `CHATBOT_LOG_BACKUP_DAYS` | `14` | Days of log files kept |
+| `CHATBOT_LOG_BACKUP_DAYS` | `60` | Days of log files kept |
 | `CHATBOT_CACHE_DIR` | `./.cache` | Downloaded models (Hugging Face cache) |
 
 ## API
@@ -227,7 +227,12 @@ sent to the vLLM server. Each step also logs its time:
 2026-11-09 10:12:03 [INFO] [a3f9c2d1] src.retrieval.retrieval: Reranked 15 candidate(s) in 1.20s
 ```
 
+Each day has its own file, `logs/app_<YYYY-MM-DD>.log` (`var/logs/` in Docker); files older than
+`log_backup_days` (60) are deleted. Hugging Face Hub requests made while the models load (their
+404s only mean an optional model file does not exist) are not logged.
+
 ```bash
+grep a3f9c2d1 logs/app_$(date +%F).log                       # every line of one request (today)
 docker compose logs chatbot | grep a3f9c2d1                  # every line of one request
 docker compose logs --since 5m chatbot | grep "took\|Reranked"   # time of each step
 ```
@@ -271,8 +276,8 @@ python loadtest/run_questions.py --url http://<server-ip>:8000 --concurrency 10 
 
 The output CSV has the columns `id, query, answer, sources, status, seconds, request_id`, in the
 order of the input, and the script prints a summary of the response times at the end. To see how
-an answer was produced, look up its request id in the log: `grep <request_id> logs/app.log` (local)
-or `grep <request_id> var/logs/app.log` (Docker).
+an answer was produced, look up its request id in that day's log: `grep <request_id> logs/app_<date>.log`
+(local) or `grep <request_id> var/logs/app_<date>.log` (Docker).
 
 ## Useful scripts
 
