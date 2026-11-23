@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     llm_api_model: str
     log_dir: Path = BASE_DIR / "logs"
     log_level: str = "INFO"
-    log_backup_days: int = 14
+    log_backup_days: int = 60
     cache_dir: Path = BASE_DIR / ".cache"
 
     model_config = {

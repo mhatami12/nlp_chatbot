@@ -1,20 +1,3 @@
-"""Sends every question of a CSV file to the chatbot and saves each answer next to its question.
-
-    python loadtest/run_questions.py                                  # local app, one question at a time
-    python loadtest/run_questions.py --url http://<server-ip>:8000 --concurrency 10
-    python loadtest/run_questions.py --url http://<server-ip>:8000 --concurrency 10 \
-        --metrics-url http://<server-ip>:8010/metrics          # also records vLLM's GPU use
-
-Input: a CSV with a "query" column (and optionally "id"). Output: a CSV with id, query, answer,
-sources, status, seconds and request_id, in the order of the input, plus a short summary of the
-response times. Only the Python standard library is used. The request id is sent with each
-question, so an answer can be looked up in the server log (grep <request_id> var/logs/app.log).
-
-With --metrics-url, vLLM's own statistics are read every second while the questions run and saved
-next to the answers (<output>_gpu.csv): how many requests run on the GPU, how many wait, and how
-full the KV cache (the GPU memory for running requests) is. This shows the real GPU use, which
-nvidia-smi cannot: vLLM reserves most of the GPU memory at start, used or not.
-"""
 import argparse
 import csv
 import json
