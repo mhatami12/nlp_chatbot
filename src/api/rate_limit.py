@@ -14,11 +14,6 @@ RATE_LIMIT_DETAIL = "Too many questions in a short time. Please wait a minute an
 
 
 class RateLimiter:
-    """At most `limit` calls per `window_s` seconds for each key (an IP address), in memory.
-    Every answer uses the shared vLLM GPU, so one client sending questions in a loop would slow
-    the chatbot down for everyone. One uvicorn worker keeps one count; with several workers
-    each counts on its own."""
-
     def __init__(self, window_s: float = 60.0):
         self.window_s = window_s
         self._calls: dict[str, deque[float]] = {}
@@ -51,14 +46,7 @@ _VALID_CLIENT_ID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 
 
 def limit_questions(request: Request) -> None:
-    """FastAPI dependency for /api/ask, two limits per minute (0 = no limit):
 
-    - settings.rate_limit_per_minute for one browser: the IP address plus the random id the web
-      UI keeps in the browser (X-Client-ID). In a seminar many people share one IP address
-      (eduroam, one router), and each of them gets the full limit.
-    - settings.rate_limit_per_ip_per_minute for the IP address as a whole, so a script cannot
-      get around the first limit by sending a new id with every question.
-    """
     client = request.client.host if request.client else "unknown"
     client_id = request.headers.get(CLIENT_ID_HEADER, "")
     browser = f"{client}|{client_id}" if _VALID_CLIENT_ID.match(client_id) else client

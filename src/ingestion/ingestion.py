@@ -82,12 +82,7 @@ def load_documents(data_dir: Path) -> list[dict]:
 
 
 def load_all_documents(data_dir: Path, allow_local_fallback: bool = True) -> list[dict]:
-    """Crawls from every configured seed URL, merging whatever pages are reachable.
 
-    Each seed is treated as a starting point: internal uni-trier.de links found on
-    a page are recursively followed up to the configured crawl depth. Local .txt
-    files are only used as a fallback if nothing could be crawled.
-    """
     sources = load_source_urls(settings.data_sources_file)
     documents = crawl_web_documents(sources, CrawlConfig.from_settings()) if sources else []
     if documents:
@@ -135,12 +130,7 @@ def _needs_reingestion_for_chunk_strategy(collection: "chromadb.Collection") -> 
 
 
 def _declared_source_categories(data_sources_file: Path) -> dict[str, str]:
-    """Maps each data_sources.yaml source URL to its explicitly declared category.
 
-    Sources without an explicit category (plain URL strings, or a mapping entry
-    with no `category:` key) are excluded - there's no declared value to compare
-    the live collection against for those, so they can never register as "drift".
-    """
     return {
         source.url: source.category
         for source in load_source_urls(data_sources_file)
@@ -151,17 +141,7 @@ def _declared_source_categories(data_sources_file: Path) -> dict[str, str]:
 def _needs_reingestion_for_category_drift(
     collection: "chromadb.Collection", data_sources_file: Path
 ) -> bool:
-    """Detects a source whose data_sources.yaml-declared category no longer matches
-    what's actually stored on that source's chunks in the live collection - e.g. the
-    collection was built by an older crawl that mis-detected a category before a
-    detection-logic fix landed, or an operator changed a source's declared category
-    in data_sources.yaml without forcing a re-ingestion. Synthesized fact chunks
-    (see PER_DOCUMENT_FACT_EXTRACTORS / combined_fee_facts in ingest_documents) are
-    excluded from the comparison: their category is deliberately hardcoded to the
-    fact's own domain (e.g. a fee fact chunk tagged "tuition") independent of the
-    source page's general declared category, so treating that as drift would be a
-    false positive.
-    """
+
     declared_categories = _declared_source_categories(data_sources_file)
     if not declared_categories:
         return False
@@ -173,7 +153,7 @@ def _needs_reingestion_for_category_drift(
             logger.warning("Could not check category drift for %s; skipping: %s", url, exc)
             continue
         stored_categories = {
-            metadata.get("category")
+            (metadata or {}).get("category")
             for metadata in (result.get("metadatas") or [])
             if not (metadata or {}).get("synthesized")
         }
@@ -192,14 +172,7 @@ def _document_type(url: str) -> str:
 
 
 def _structured_chunks(doc: dict) -> list[tuple[str, dict]] | None:
-    """Structure-aware chunks for the few PDFs whose output was verified by hand
-    (structured_pdf.DOCUMENT_TYPES) and for uni-trier.de web pages (structured_html);
-    None for everything else.
 
-    Fails closed: any problem (layout not recognised, a word missing from the structured
-    output, ...) logs a warning and returns None, so the document goes through the
-    normal chunk_text() path exactly as before.
-    """
     url = doc.get("url")
     try:
         if url in DOCUMENT_TYPES and doc.get("pdf_bytes"):
@@ -213,13 +186,7 @@ def _structured_chunks(doc: dict) -> list[tuple[str, dict]] | None:
 
 
 def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -> int:
-    """Chunks, embeds, and upserts documents in batches. Returns chunk count.
 
-    Embedding is done as an explicit step (rather than left implicit inside
-    `upsert`) so both stages can be batched instead of running per-document.
-    
-    Also stores category metadata for improved retrieval filtering.
-    """
     ids, texts, metadatas = [], [], []
 
     combined_fee_facts = extract_fee_facts(documents)
@@ -365,15 +332,7 @@ def needs_ingestion(collection: "chromadb.Collection") -> bool:
 
 
 def ensure_ingested(collection: "chromadb.Collection", data_dir: Path) -> IngestionResult | None:
-    """Builds the knowledge base if the collection is empty. Runs once at startup
-    (check_knowledge_base), not before every question.
 
-    A legacy chunk strategy or a category drift only logs a warning: the collection is shared
-    (ChromaDB on the server, the Mac and the university server all use it), and an automatic
-    rebuild wipes it, manual Q&A included - on 2026-11-22 a server with an older
-    data_sources.yaml saw a drift and wiped the shared collection with several parallel rebuilds.
-    Rebuild by hand when it is really needed (run_ingestion, then scripts/ingest_manual_qa.py).
-    """
     if not needs_ingestion(collection):
         if _needs_reingestion_for_chunk_strategy(collection):
             logger.warning(
@@ -393,9 +352,7 @@ def ensure_ingested(collection: "chromadb.Collection", data_dir: Path) -> Ingest
 
 
 def check_knowledge_base(collection: "chromadb.Collection", data_dir: Path) -> None:
-    """ensure_ingested() at startup. It used to run before every question and took 0.7-2 s of
-    each answer (one collection.get per data_sources.yaml URL for the drift check). A failure is
-    logged and the app still starts; questions then fail with the underlying error."""
+
     started = time.monotonic()
     try:
         ensure_ingested(collection, data_dir)
