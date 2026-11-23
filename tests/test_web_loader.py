@@ -89,6 +89,32 @@ def test_extract_text_from_pdf_roundtrip():
     assert "Hello from PDF" in web_loader._extract_text_from_pdf(pdf_bytes)
 
 
+def _pdf_with_word_gap(words: list[str], gap: float) -> bytes:
+    fitz = pytest.importorskip("fitz")
+    doc = fitz.open()
+    page = doc.new_page()
+    x = 72.0
+    for word in words:
+        page.insert_text((x, 72), word, fontsize=11)
+        x += fitz.get_text_length(word, fontsize=11) + gap
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    return pdf_bytes
+
+
+def test_extract_text_from_pdf_separates_words_with_narrow_gaps():
+    # 2026-11-23: the CL thesis guideline came out as "Requesttheregistrationformforyourthesis..."
+    words = "Request the registration form for your thesis by e-mail from your advisor".split()
+    text = web_loader._extract_text_from_pdf(_pdf_with_word_gap(words, gap=2.0))
+    assert "Request the registration form for your thesis" in text
+
+
+def test_extract_text_from_pdf_keeps_normal_spacing_unchanged():
+    words = "Hello from a normally spaced PDF line".split()
+    text = web_loader._extract_text_from_pdf(_pdf_with_word_gap(words, gap=3.5))
+    assert "Hello from a normally spaced PDF line" in text
+
+
 def test_extract_links_resolves_relative_urls_and_skips_junk():
     html = b"""
     <html><body>

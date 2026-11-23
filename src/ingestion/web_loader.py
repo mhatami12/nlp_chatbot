@@ -143,7 +143,6 @@ class CrawlTarget:
 
 @dataclass
 class CrawlConfig:
-    """Tunables for recursive site crawling."""
 
     max_depth: int = 2
     allowed_domains: list[str] = field(default_factory=lambda: ["uni-trier.de"])
@@ -165,13 +164,6 @@ class CrawlConfig:
 
 
 def load_source_urls(path: Path) -> list[SourceConfig]:
-    """Reads the configured list of data source URLs from a YAML file.
-
-    Supports either plain URL strings or mapping entries like:
-    - url: https://example.com
-      category: admission
-      label: Admissions
-    """
     if not path.exists():
         logger.warning("Data sources file not found: %s", path.resolve())
         return []
@@ -221,11 +213,6 @@ def _extract_text_from_html(content: bytes, base_url: str) -> str:
 
 
 def _table_row_to_text(header: list[str], row: list[str]) -> str | None:
-    """Formats one extracted table row as "Row: ColumnA=X, ColumnB=Y", skipping
-    empty cells so ragged/merged-cell rows don't produce dangling "Col=" pairs.
-    Collapses each cell's internal line wraps to spaces so one table row stays one
-    printed line, instead of a wrapped multi-line cell (e.g. a long module name)
-    splitting the row across several lines."""
     if not any(cell for cell in row):
         return None
     pairs = ", ".join(
@@ -237,27 +224,10 @@ def _table_row_to_text(header: list[str], row: list[str]) -> str | None:
 _MIN_TABLE_COLUMNS = 2
 
 
+_GLUED_WORDS = re.compile(r"[A-Za-z]{25,}")
+
+
 def _extract_text_from_pdf(content: bytes) -> str:
-    """Extracts PDF text page by page, keeping table cells in clean row-by-row form
-    instead of the flattened, column-order-scrambled fragments plain text extraction
-    produces for multi-column tables (e.g. the FPO module table's Nr/Modulname/Sem/
-    LP/SWS columns interleaving unpredictably once flattened to one value per line).
-
-    Uses find_tables() rather than extract_tables() directly because it also exposes
-    each table's bounding box, which is used to exclude table characters from the
-    narrative-text pass below - otherwise the same cell text would appear twice, once
-    scrambled (from plain extraction) and once clean (from the table rows).
-
-    Detected tables are gated on having >=2 columns before being trusted. Confirmed by
-    inspection (see investigation) that these source PDFs have no real ruling lines -
-    what find_tables()'s default "lines" strategy latches onto is a per-line
-    background-fill rectangle present on every line of the document, prose and real
-    tables alike, which makes it hallucinate a single-column "table" out of every
-    wrapped sentence. Every genuine table in both PDFs checked has >=2 columns; every
-    false positive has exactly 1 - so this fails closed onto plain narrative text
-    (which was already correct for that content) rather than emitting a scrambled or
-    fabricated row.
-    """
     import pdfplumber
     from io import BytesIO
 
@@ -280,7 +250,12 @@ def _extract_text_from_pdf(content: bytes) -> str:
                     for bbox in bboxes
                 )
 
-            narrative_text = (page.filter(_outside_tables).extract_text() or "").strip()
+            narrative_page = page.filter(_outside_tables)
+            narrative_text = (narrative_page.extract_text() or "").strip()
+            if _GLUED_WORDS.search(narrative_text):
+                tighter = (narrative_page.extract_text(x_tolerance=1.5) or "").strip()
+                if not _GLUED_WORDS.search(tighter):
+                    narrative_text = tighter
 
             table_blocks: list[str] = []
             for table in tables:
@@ -360,9 +335,6 @@ def _parse_response(
 
 
 def _normalize_url(url: str) -> str:
-    """Drops the fragment and trailing slash so equivalent URLs (anchors on the
-    same page, or `/en` vs `/en/`) collapse to one visited-set entry instead of
-    being fetched twice and colliding on the same slugified chunk id."""
     parsed = urlparse(url)._replace(fragment="")
     path = parsed.path.rstrip("/") or "/"
     return parsed._replace(path=path).geturl()
@@ -385,20 +357,6 @@ def _score_category_matches(text: str) -> dict[str, int]:
 
 
 def _detect_category(url: str, content: str = "", category_hint: str | None = None) -> str:
-    """Detects document category from URL and content.
-
-    category_hint is only ever passed for a data_sources.yaml-configured seed URL
-    (see crawl_web_documents) - pages discovered by following links get hint=None,
-    so they always fall through to the heuristic below. A seed's declared category
-    is human-curated and authoritative, so it's returned as-is rather than blended
-    into the content/URL keyword scoring as a mere nudge: a content-heavy page can
-    otherwise out-score an explicit hint by sheer keyword repetition (confirmed:
-    the NLP study-plan PDF's per-semester module table repeats "English"/"Language"
-    once per row, scoring "requirements" far above the declared "programs" category
-    even with a +2 hint bonus).
-
-    Returns the category name (e.g., 'admission', 'programs') or 'general' if no match found.
-    """
     if category_hint:
         return category_hint
 
@@ -417,10 +375,6 @@ def _detect_category(url: str, content: str = "", category_hint: str | None = No
 
 
 def _extract_nested_links_from_text(content: str, base_url: str) -> list[str]:
-    """Extracts URLs embedded in text content (URLs not in HTML tags).
-    
-    This catches links that might be mentioned in text or hidden in content.
-    """
     # Match common URL patterns in text
     url_pattern = r'https?://[^\s<>"\)]*'
     text_urls = re.findall(url_pattern, content)
@@ -438,10 +392,6 @@ def _extract_nested_links_from_text(content: str, base_url: str) -> list[str]:
 
 
 def extract_links(html: bytes, base_url: str, include_text_links: bool = True) -> list[str]:
-    """Resolves every <a href> in a page to an absolute URL.
-    
-    Also optionally extracts links from text content if include_text_links is True.
-    """
     soup = BeautifulSoup(html, "html.parser")
     links = []
     
@@ -470,14 +420,6 @@ def extract_links(html: bytes, base_url: str, include_text_links: bool = True) -
 
 
 def crawl_web_documents(seed_urls: list[str | SourceConfig], config: CrawlConfig | None = None) -> list[dict]:
-    """Recursively crawls from the seed URLs, following internal links up to a max depth.
-
-    Each URL is visited at most once. Only links on an allowed domain are
-    followed; everything else (external sites, excluded URLs) is skipped
-    without being fetched.
-    
-    Also extracts category information and nested links from content.
-    """
     config = config or CrawlConfig.from_settings()
     visited: set[str] = set()
     documents: list[dict] = []

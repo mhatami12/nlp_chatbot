@@ -38,6 +38,18 @@ sources:
   - url: https://github.com/cl-trier
     category: research
     label: CL Trier GitHub
+  - url: https://raw.githubusercontent.com/cl-trier/thesis/main/CL-Guideline-Thesis.pdf
+    category: research
+    label: CL thesis guideline
+  - url: https://raw.githubusercontent.com/cl-trier/thesis/main/CL-Proposal-Template.pdf
+    category: research
+    label: CL thesis proposal template
+  - url: https://raw.githubusercontent.com/cl-trier/thesis/main/Eigenstaendigkeitserklaerung.pdf
+    category: research
+    label: Declaration of independent work (German)
+  - url: https://raw.githubusercontent.com/cl-trier/thesis/main/Eigenstaendigkeitserklaerung_Englisch.pdf
+    category: research
+    label: Declaration of independent work (English)
   - url: https://www.uni-trier.de/en/studies/range-of-courses/range-of-courses-a-z/english-taught-masters-courses
     category: programs
     label: English-taught master's courses
