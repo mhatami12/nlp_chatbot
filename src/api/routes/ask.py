@@ -2,11 +2,11 @@ import logging
 import re
 import time
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
+from src.api.rate_limit import limit_questions
 from src.api.schemas import AskRequest, AskResponse, PrimarySource
 from src.config import settings
-from src.ingestion.ingestion import ensure_ingested
 from src.retrieval.multipart import (
     MAX_SOURCE_LINKS,
     NOTHING_COVERED_TEXT,
@@ -162,14 +162,6 @@ def _answer(query: str, k: int) -> AskResponse:
             categories_used=["calculator"],
         )
     else:
-        started = time.monotonic()
-        try:
-            ensure_ingested(collection, settings.data_dir)
-            logger.info("Knowledge base check (ensure_ingested) took %.2fs", time.monotonic() - started)
-        except FileNotFoundError as exc:
-            logger.error("Automatic ingestion failed: %s", exc)
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-
         # typos and "NLP" first, so that e.g. "apply for Natural Langeage Processing" is recognised below
         corrected_query = with_full_programme_name(correct_typos(query, collection))
         retrieval_query = without_programme_name(corrected_query)
@@ -215,7 +207,7 @@ def _answer(query: str, k: int) -> AskResponse:
     return ask_response
 
 
-@router.post("/ask", response_model=AskResponse)
+@router.post("/ask", response_model=AskResponse, dependencies=[Depends(limit_questions)])
 def ask(request: AskRequest) -> AskResponse:
     logger.info(
         "Received /ask request: query=%r k=%d use_category_filter=%s",

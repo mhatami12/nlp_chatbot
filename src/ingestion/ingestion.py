@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -364,34 +365,41 @@ def needs_ingestion(collection: "chromadb.Collection") -> bool:
 
 
 def ensure_ingested(collection: "chromadb.Collection", data_dir: Path) -> IngestionResult | None:
-    """Makes sure the knowledge base has documents in it, ingesting if empty.
+    """Builds the knowledge base if the collection is empty. Runs once at startup
+    (check_knowledge_base), not before every question.
 
-    Called automatically before answering a question, so the knowledge base is
-    built on first use without a separate ingestion step.
+    A legacy chunk strategy or a category drift only logs a warning: the collection is shared
+    (ChromaDB on the server, the Mac and the university server all use it), and an automatic
+    rebuild wipes it, manual Q&A included - on 2026-11-22 a server with an older
+    data_sources.yaml saw a drift and wiped the shared collection with several parallel rebuilds.
+    Rebuild by hand when it is really needed (run_ingestion, then scripts/ingest_manual_qa.py).
     """
     if not needs_ingestion(collection):
         if _needs_reingestion_for_chunk_strategy(collection):
-            logger.info(
-                "Detected legacy chunk strategy in collection; rebuilding knowledge base with %s",
-                CHUNK_STRATEGY_VERSION,
+            logger.warning(
+                "The collection was built with an older chunk strategy (current: %s); not rebuilding "
+                "automatically - rebuild by hand if needed", CHUNK_STRATEGY_VERSION,
             )
-            try:
-                return run_ingestion(collection, data_dir, allow_local_fallback=False)
-            except RemoteSourcesUnavailableError as exc:
-                logger.warning("Skipping refresh: %s", exc)
-                return None
         if _needs_reingestion_for_category_drift(collection, settings.data_sources_file):
-            logger.info(
-                "Detected category drift between data_sources.yaml and the live collection; "
-                "rebuilding knowledge base to resync categories"
+            logger.warning(
+                "Category drift between data_sources.yaml and the collection; not rebuilding "
+                "automatically - check that this server has the current data_sources.yaml"
             )
-            try:
-                return run_ingestion(collection, data_dir, allow_local_fallback=False)
-            except RemoteSourcesUnavailableError as exc:
-                logger.warning("Skipping refresh: %s", exc)
-                return None
         logger.info("Knowledge base already has documents; skipping ingestion")
         return None
 
     logger.info("Knowledge base is empty; running ingestion")
     return run_ingestion(collection, data_dir)
+
+
+def check_knowledge_base(collection: "chromadb.Collection", data_dir: Path) -> None:
+    """ensure_ingested() at startup. It used to run before every question and took 0.7-2 s of
+    each answer (one collection.get per data_sources.yaml URL for the drift check). A failure is
+    logged and the app still starts; questions then fail with the underlying error."""
+    started = time.monotonic()
+    try:
+        ensure_ingested(collection, data_dir)
+    except Exception as exc:  # noqa: BLE001 - e.g. ChromaDB not reachable at startup
+        logger.error("Knowledge base check at startup failed: %s", exc)
+        return
+    logger.info("Knowledge base check (ensure_ingested) took %.2fs", time.monotonic() - started)
