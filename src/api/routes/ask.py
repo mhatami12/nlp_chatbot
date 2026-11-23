@@ -1,9 +1,9 @@
 import logging
 import re
+import time
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, HTTPException
 
-from src.api.deps import DeviceSession, get_device_and_session
 from src.api.schemas import AskRequest, AskResponse, PrimarySource
 from src.config import settings
 from src.ingestion.ingestion import ensure_ingested
@@ -17,8 +17,8 @@ from src.retrieval.multipart import (
     source_urls,
 )
 from src.retrieval.retrieval import EmptyCollectionError, answer_question
-from src.services.attachments import AttachmentError, validate_and_extract_pdf
-from src.services.db import ensure_session, insert_message
+from src.retrieval.spelling import correct_typos
+from src.services.default_contact import with_default_contact
 from src.services.gpa_conversion import try_answer_gpa_conversion
 from src.vectordb.chroma_client import get_collection
 
@@ -38,6 +38,36 @@ def _extract_markdown_link_url(text: str) -> str | None:
     return embedded_url(text) or None
 
 
+# "How can I apply (for/to) (the) (MSc) Natural Language Processing (programme)?" is asked as
+# "How can I apply?": the chatbot is only about this programme, and with the name in it the
+# question matched the NLP application-deadline Q&A entry so strongly that the general
+# application pages were filtered out (answer: only the deadlines). The programme page is then
+# added as a second link.
+_APPLY_FOR_PROGRAMME = re.compile(
+    r"\b(apply(?:ing)?)\s+(?:(?:for|to|into|in)\s+)?(?:the\s+)?"
+    r"(?:(?:M\.?\s?Sc\.?|M\.?\s?A\.?|master'?s?)\s+(?:(?:programme|program|degree)\s+)?(?:in\s+|of\s+)?)?"
+    r"(?:natural\s+language\s+processing|NLP)"
+    r"(?:\s+(?:master'?s?|programme|program|degree|course|studies))*\b",
+    re.IGNORECASE,
+)
+
+
+# "NLP" / "nlp" is written out, so a question gives the same answer whether it says "NLP" or
+# "Natural Language Processing"
+_NLP_ABBREVIATION = re.compile(r"\bNLP\b", re.IGNORECASE)
+
+
+def with_full_programme_name(query: str) -> str:
+    return _NLP_ABBREVIATION.sub("Natural Language Processing", query)
+
+
+def without_programme_name(query: str) -> str:
+
+    if not _APPLY_FOR_PROGRAMME.search(query):
+        return query
+    return re.sub(r"\s+([?.!,])", r"\1", _APPLY_FOR_PROGRAMME.sub(r"\1", query)).strip()
+
+
 def _score_primary_source_candidate(
     source, categories_used: list[str], question: str, answer: str = "",
     doc_freq: dict[str, int] | None = None, n_sources: int = 0,
@@ -48,24 +78,12 @@ def _score_primary_source_candidate(
     amount_question = bool(re.search(r"\b(how much|fee|fees|cost|costs|price|pricing|tuition|payment)\b", question, re.IGNORECASE))
     amount_match = 1 if amount_question and (AMOUNT_VALUE_PATTERN.search(text) or "fee" in source_url.lower()) else 0
     text_amount_match = 1 if amount_question and AMOUNT_VALUE_PATTERN.search(text) else 0
-
-    # How much of the generated answer this chunk actually contains (the same measure
-    # as the grounding validation). Without it the link was simply the rank-#1
-    # retrieved chunk, which is not always the chunk the answer came from - e.g.
-    # "Applied Linguistics (P) is usually offered in the winter semester (Wi)." came
-    # from the study-plan chunk, but an FAQ chunk about application periods was #1 and
-    # became the link. Rounded so near-ties still fall through to the rerank score.
     support = round(answer_support(answer, text, doc_freq or {}, n_sources), 1) if answer else 0.0
     return (
         text_amount_match,
         amount_match,
         support,
         category_match,
-        # source.distance holds the CrossEncoder relevance score by the time it
-        # reaches this response layer (see _node_to_source_hit in retrieval.py) -
-        # higher is better, not a true distance, so this must NOT be negated. A
-        # negated tiebreak here previously caused the lowest-scored (worst) match
-        # to win ties over the actual rank-#1 reranked chunk.
         float(source.distance),
     )
 
@@ -93,55 +111,24 @@ def _select_primary_source(result, question: str) -> PrimarySource | None:
         return None
 
     source_url = best_source.url or best_source.source
+    title = best_source.source or source_url
     if source_url.startswith(MANUAL_QA_URL_PREFIX):
-        # manual-qa:<id> is an internal placeholder (see §12 / ingest_manual_qa.py) -
-        # it must stay that way in ChromaDB and in result.sources so drift-detection
-        # exclusion keeps working, but the user-facing response can surface a real
-        # URL when the underlying chunk embeds one. Extracted from best_source.text
-        # (the static, curated chunk text), not result.answer (the model's generated
-        # text) - confirmed in live testing that the model doesn't reliably preserve
-        # the markdown link verbatim in its own phrasing (e.g. paraphrasing to
-        # "contact the Admissions Office directly" drops it), which made this
-        # non-deterministic even though the underlying chunk and its link never
-        # change. Reading the chunk directly removes the dependency on model
-        # behavior entirely (most manual-QA entries don't embed a URL at all, so this
-        # is a best-effort upgrade, not a requirement).
-        embedded_url = _extract_markdown_link_url(best_source.text)
-        if embedded_url:
-            source_url = embedded_url
-        else:
-            # No embedded link in the manual-qa chunk itself - if a real crawled
-            # source (not another manual-qa placeholder) is already among this
-            # query's retrieved sources, prefer its URL as a citable fallback over
-            # the internal manual-qa:<id> placeholder, which isn't clickable for the
-            # end user. Only draws from sources already retrieved for THIS query
-            # (they've already passed the category/distance filters to get there),
-            # never fetched or guessed from elsewhere. title/category stay
-            # attributed to the manual-qa entry - it's still the actual source of
-            # the answer content, only the citation url changes.
-            crawled_fallback = max(
-                (
-                    source
-                    for source in result.sources
-                    if (source.url or source.source)
-                    and not (source.url or source.source).startswith(MANUAL_QA_URL_PREFIX)
-                ),
-                key=lambda source: float(source.distance),
-                default=None,
-            )
-            if crawled_fallback is not None:
-                source_url = crawled_fallback.url or crawled_fallback.source
+        # A curated Q&A entry is never itself a link (manual-qa:<id> is an internal id): it is
+        # cited by the link written in its own text, or not at all. Taking another retrieved
+        # page instead linked pages the answer did not come from.
+        source_url = _extract_markdown_link_url(best_source.text)
+        if not source_url:
+            return None
+        title = source_url
 
     return PrimarySource(
-        title=best_source.source or source_url,
+        title=title,
         url=source_url,
         category=best_source.category,
     )
 
 
 def _select_cited_sources(result, primary: PrimarySource | None) -> list[PrimarySource]:
-    """Every page the answer is drawn from: primary first, then each further page that one
-    sentence of the answer comes from (see multipart.source_urls). Empty without a primary."""
     if primary is None:
         return []
     cited = [primary]
@@ -158,29 +145,8 @@ def _select_cited_sources(result, primary: PrimarySource | None) -> list[Primary
     return cited
 
 
-def _persist_exchange(
-    ids: DeviceSession, question: str, answer: str, source: PrimarySource | None,
-    cited: list[PrimarySource] = (),
-) -> None:
-    ensure_session(ids.session_id, ids.device_id, question)
-    insert_message(ids.session_id, "en", "user", question)
-    insert_message(
-        ids.session_id,
-        "en",
-        "assistant",
-        answer,
-        source_label=source.title if source else None,
-        source_url=source.url if source else None,
-        source_links=[{"title": c.title, "url": c.url, "category": c.category} for c in cited],
-    )
-
-
-def _answer(
-    query: str, k: int, ids: DeviceSession,
-    attachment_text: str | None = None, attachment_names: list[str] = (),
-) -> AskResponse:
-    """The answer to one question (POST /ask and POST /ask/attachment), saved to the chat
-    history. attachment_text: text of the attached PDFs, used in the answer prompts only."""
+def _answer(query: str, k: int) -> AskResponse:
+    request_started = time.monotonic()
     collection = get_collection()
 
     gpa_answer = try_answer_gpa_conversion(query)
@@ -196,14 +162,22 @@ def _answer(
             categories_used=["calculator"],
         )
     else:
+        started = time.monotonic()
         try:
             ensure_ingested(collection, settings.data_dir)
+            logger.info("Knowledge base check (ensure_ingested) took %.2fs", time.monotonic() - started)
         except FileNotFoundError as exc:
             logger.error("Automatic ingestion failed: %s", exc)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+        # typos and "NLP" first, so that e.g. "apply for Natural Langeage Processing" is recognised below
+        corrected_query = with_full_programme_name(correct_typos(query, collection))
+        retrieval_query = without_programme_name(corrected_query)
+        programme_name_left_out = retrieval_query != corrected_query
+        if programme_name_left_out:
+            logger.info("Programme name after 'apply' left out: %r -> %r", corrected_query, retrieval_query)
         try:
-            result = answer_question(collection, query, k, attachment_text=attachment_text)
+            result = answer_question(collection, retrieval_query, k)
         except EmptyCollectionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -212,66 +186,42 @@ def _answer(
             len(result.sources),
             result.categories_used,
         )
-        # A multi-part answer cites a source under every item; one extra chip for the whole
-        # answer would just repeat the link of whichever item happened to score best
-        # (observed: the German course PDF under the 7-part answer).
-        # Nothing covered: the reply is only the not-covered text + contact, so no source chip.
+        nothing_covered = result.answer == NOTHING_COVERED_TEXT
         primary_source = (
             None
-            if result.multipart or result.answer == NOTHING_COVERED_TEXT
-            else _select_primary_source(result, query)
+            if result.multipart or nothing_covered
+            else _select_primary_source(result, retrieval_query)
         )
+        cited_sources = _select_cited_sources(result, primary_source)
+        if (programme_name_left_out and not result.multipart and not nothing_covered
+                and settings.programme_page_url not in {c.url for c in cited_sources}):
+            cited_sources.append(PrimarySource(title=settings.programme_page_url,
+                                               url=settings.programme_page_url, category="programs"))
+        # the question matched nothing: add the study advisor (data_sources.yaml
+        # "default contact", see src/services/default_contact.py) so the user has someone to ask
+        answer = with_default_contact(result.answer) if nothing_covered else result.answer
         ask_response = AskResponse(
             question=query,
-            answer=result.answer,
+            answer=answer,
             prompt=result.prompt,
             sources=result.sources,
             primary_source=primary_source,
             source=primary_source,
-            cited_sources=_select_cited_sources(result, primary_source),
+            cited_sources=cited_sources,
             categories_used=result.categories_used,
         )
 
-    ask_response.attachments_used = list(attachment_names)
-    # the history shows the attached files' names under the question (never their content)
-    saved_question = "\n".join([query] + [f"\U0001F4CE {name}" for name in attachment_names])
-    _persist_exchange(ids, saved_question, ask_response.answer, ask_response.source, ask_response.cited_sources)
+    logger.info("Whole /ask request took %.2fs", time.monotonic() - request_started)
     return ask_response
 
 
 @router.post("/ask", response_model=AskResponse)
-def ask(request: AskRequest, ids: DeviceSession = Depends(get_device_and_session)) -> AskResponse:
+def ask(request: AskRequest) -> AskResponse:
     logger.info(
         "Received /ask request: query=%r k=%d use_category_filter=%s",
-        request.query,
+        request.query[:200],
         request.k,
         request.use_category_filter,
     )
-    return _answer(request.query, request.k, ids)
+    return _answer(request.query, request.k)
 
-
-@router.post("/ask/attachment", response_model=AskResponse)
-def ask_with_attachment(
-    query: str = Form(..., min_length=1),
-    k: int = Form(default=settings.default_k, ge=1, le=20),
-    files: list[UploadFile] = File(...),
-    ids: DeviceSession = Depends(get_device_and_session),
-) -> AskResponse:
-    """A question with up to settings.max_attachments PDFs attached (multipart/form-data:
-    query, files, optional k). The PDFs are read in memory for this request only; an unusable
-    file -> 400 with the reason (naming the file)."""
-    names = [f.filename or f"attachment{i}.pdf" for i, f in enumerate(files, 1)]
-    logger.info("Received /ask/attachment request: query=%r files=%r", query, names)
-    if len(files) > settings.max_attachments:
-        raise HTTPException(status_code=400,
-                            detail=f"You can attach up to {settings.max_attachments} PDFs.")
-    blocks = []
-    for name, file in zip(names, files):
-        # read at most one byte more than allowed, so a huge upload is never read whole
-        content = file.file.read(settings.max_attachment_size_bytes + 1)
-        try:
-            text = validate_and_extract_pdf(name, file.content_type or "", content)
-        except AttachmentError as exc:
-            raise HTTPException(status_code=400, detail=f"{name}: {exc}") from exc
-        blocks.append(f"[{name}]\n{text}")
-    return _answer(query, k, ids, "\n\n".join(blocks), names)

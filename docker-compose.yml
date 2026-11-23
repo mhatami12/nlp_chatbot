@@ -5,7 +5,9 @@ services:
     env_file: .env
     environment:
       CHATBOT_DEVICE: cpu
-      CHATBOT_CHAT_HISTORY_DB_PATH: /app/var/chat_history.db
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      TOKENIZERS_PARALLELISM: "false"
       CHATBOT_LOG_DIR: /app/var/logs
       CHATBOT_CACHE_DIR: /app/var/cache
     volumes:

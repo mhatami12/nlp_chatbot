@@ -1,6 +1,6 @@
 export const strings = {
   newChat: 'New chat',
-  history: 'HISTORY',
+  programmeName: 'Natural Language Processing',
   headline: 'How can I help?',
   subtitle:
     'Ask me about study documents, examination regulations, and deadlines at Trier University.',
@@ -13,17 +13,15 @@ export const strings = {
   thinking: 'Thinking...',
   errorMessage: "Couldn't reach the assistant. Try again.",
   sourceSiteName: 'Trier University',
-  deleteChat: 'Delete chat',
-  deleteConfirm: 'Delete this chat?',
-  confirm: 'Delete',
-  cancel: 'Cancel',
-  deleteError: "Couldn't delete. Try again.",
-  openMenu: 'Open menu',
-  closeMenu: 'Close menu',
   send: 'Send',
-  attachPdf: 'Attach a PDF',
-  removeAttachment: 'Remove attachment',
-  // the same limit as max_attachments in src/config.py
-  maxAttachments: 3,
-  tooManyAttachments: 'You can attach up to 3 PDFs.',
+  newLineHint: 'Enter to send, Shift+Enter for a new line',
+  openLink: 'opens in a new tab',
+  // shown above every row of source links in an answer
+  verifyLink: 'Check the link below to verify the provided information:',
+  verifyLinks: 'Check the links below to verify the provided information:',
+  validationTitle: 'Please verify',
+  validationText:
+    'Answers are generated automatically and can be incomplete or wrong. ' +
+    'Always check important information (deadlines, fees, requirements) on the linked ' +
+    'official pages or with the study advisory before you rely on it.',
 };

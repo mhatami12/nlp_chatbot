@@ -1,25 +1,3 @@
-"""Multi-part questions: the pipeline for a long message with several questions.
-
-    Long user query
-      -> 1. decompose_question()       split into sub-questions (+ group headings)
-      -> 2. retrieve_contexts()        Q_i -> retrieval -> context_i   (one pass each)
-      -> 3. generate_answers()         context_i -> answer_i           (one model call each,
-                                       the model only ever sees its own context)
-      -> 4. validate_grounding()       every sentence of answer_i is checked against
-                                       context_i; unsupported sentences are dropped, and
-                                       an empty result becomes NOT_COVERED_TEXT
-      -> 5. assemble_answer()          deterministic layout: General information (only
-                                       when the sources state a fact about the user's
-                                       situation) / Regarding ... / numbered items / Next steps
-
-Why: with ONE retrieval pass and ONE generation for the whole message, most
-sub-questions had no relevant context and the model answered them anyway - with
-text from unrelated chunks or with invented facts (test question of 2026-10-05,
-see scripts/diagnose_multipart_question.py).
-
-run_multipart_pipeline() runs all five stages; retrieval and the model are passed in
-as functions, so every stage can be tested without ChromaDB or an LLM.
-"""
 import logging
 import math
 import re
@@ -85,13 +63,7 @@ MIN_SUBQUESTION_WORDS = 3
 
 
 def decompose_question(text: str) -> tuple[str, list[SubQuestion]]:
-    """Returns (preface, sub-questions). Fewer than 2 sub-questions -> not multi-part.
 
-    Numbered items ("1. ...", "2) ...") are used when there are at least two;
-    otherwise every sentence ending in "?" is a sub-question. A short "heading:"
-    right before an item (e.g. "Questions about my late arrival:") is kept as
-    that item's group heading.
-    """
     markers = list(_NUMBER_MARKER.finditer(text))
     if len(markers) >= 2:
         preface = " ".join(text[: markers[0].start()].split())
@@ -204,10 +176,7 @@ def word_set(text: str) -> set[str]:
 
 
 def answer_support(answer: str, text: str, doc_freq: dict[str, int], n_sources: int) -> float:
-    """Share of the answer's content words found in `text`, each word weighted by how
-    rare it is among the n_sources candidate texts (doc_freq: word -> number of
-    candidates containing it). A word every candidate contains ("semester") says little
-    about which source the answer came from; a rare one ("Linguistics") says a lot."""
+
     words = content_words(answer)
     if not words or not n_sources:
         return 0.0
@@ -284,13 +253,7 @@ def answer_sentences(answer: str) -> list[str]:
 
 
 def source_urls(answer: str, hits: list[SourceHit]) -> list[str]:
-    """All links an answer is drawn from, at most MAX_SOURCE_LINKS, without repeats.
 
-    The first one is best_source_url(answer) - the page that contains most of the whole
-    answer. A further page is added when one sentence of the answer comes from it: that
-    sentence's best-matching page is a different one and holds at least MIN_SUPPORT of
-    the sentence (weighted). Example: an answer whose deadline sentence comes from the
-    application page and whose document sentence comes from the FAQ cites both."""
     first = best_source_url(answer, hits)
     if not first:
         return []
@@ -363,15 +326,22 @@ def grounded_text(text: str, support: str, max_sentences: int = 3, dropped: list
 _LIST_MARKER = re.compile(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+")
 
 
-def grounded_lines(text: str, support: str, dropped: list[str] | None = None) -> str:
-    """Like grounded_text, but keeps the answer's line structure: every line (with its
-    "- " / "1. " marker) keeps only its grounded sentences; emptied lines disappear.
+def _restates_question(sentence: str, support: str, question: str) -> bool:
+    # a list lead-in such as "The modules part of the program include:" mostly repeats the
+    # question, so its words are not in the context and it fails the support check, and with it
+    # the whole (grounded) list below it (2026-11-16: "Which modules are part of the program?"
+    # lost all 8 module items). It is kept if it introduces a list (ends with ":"), has no number
+    # at all, states no fact or yes/no that the context lacks, and its words come from the
+    # context plus the question.
+    return (sentence.rstrip().endswith(":")
+            and not any(ch.isdigit() for ch in sentence)
+            and not unsupported_facts(sentence, support)
+            and not unsupported_yes_no(sentence, support)
+            and support_ratio(sentence, f"{support}\n{question}") >= MIN_SUPPORT)
 
-    A list whose lead-in sentence was dropped is dropped as a whole: its items would stand
-    alone without saying what they are. Observed 2026-10-12 (Chinese Literature
-    eligibility question): the intro of a second list was dropped as ungrounded and one
-    item, "- Your motivation for pursuing the Natural Language Processing program", was
-    left hanging at the end of the answer."""
+
+def grounded_lines(text: str, support: str, dropped: list[str] | None = None, question: str = "") -> str:
+
     dropped = dropped if dropped is not None else []
     out = []
     lead_in_dropped = False
@@ -387,6 +357,12 @@ def grounded_lines(text: str, support: str, dropped: list[str] | None = None) ->
             continue
         line_dropped: list[str] = []
         kept = grounded_text(line[len(marker):], support, max_sentences=50, dropped=line_dropped)
+        if (not marker and question and line_dropped
+                and " ".join(line.split()).endswith(line_dropped[-1])
+                and _restates_question(line_dropped[-1], support, question)):
+            lead_in = line_dropped.pop()
+            logger.info("Keeping list lead-in that restates the question: %r", lead_in)
+            kept = f"{kept} {lead_in}".strip()
         dropped.extend(line_dropped)
         if not marker:
             # the line's LAST sentence is the one that introduces a list below it
@@ -449,14 +425,6 @@ def name_bigrams(question: str) -> list[str]:
 
 
 def focus_hits(question: str, hits: list[SourceHit]) -> list[SourceHit]:
-    """If the sub-question names something and some retrieved chunks mention that name,
-    only those chunks are kept. Observed 2026-10-06: for "In which semester is Applied
-    Linguistics usually offered?" the context also held an FAQ chunk about application
-    periods, and the model answered "For English taught programs, the application period
-    starts ... in the winter semester. Therefore, Applied Linguistics (P) is usually
-    offered in the winter semester." - copied words (so grounded), but the wrong reason
-    and even "German" turned into "English". With only the study-plan chunk ("Applied
-    Linguistics (P) ... Sem.: Wi") that cannot happen. No chunk with the name -> all kept."""
     names = [n.lower() for n in name_bigrams(question)]
     if not names:
         return hits
@@ -521,19 +489,15 @@ def quote_relevant_context(question: str, hits: list[SourceHit], chat: Callable[
     return "" if SUBQUESTION_NOT_ANSWERED in reply else reply
 
 
-def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str],
-                     attachment_text: str | None = None) -> None:
-    """context_i -> answer_i, one model call per question part (see question_parts).
-    No context -> no call at all. NOT_ANSWERED with a clearly relevant context -> one more
-    call that quotes the relevant sentences (quote_relevant_context). attachment_text: a PDF
-    the user attached, shown with every question part (see prompts.with_attachment)."""
+def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str]) -> None:
+
     for sq in sub_questions:
         sq.part_answers = []
         if not sq.hits:
             sq.raw_answer = ""
             continue
         for part in question_parts(sq.text):
-            reply = chat(build_subquestion_prompt(sq.text, sq.hits, part, attachment_text)).strip()
+            reply = chat(build_subquestion_prompt(sq.text, sq.hits, part)).strip()
             if SUBQUESTION_NOT_ANSWERED in reply:
                 reply = quote_relevant_context(part, sq.hits, chat)
             sq.part_answers.append((part, reply))
@@ -567,7 +531,7 @@ def validate_grounding(sub_questions: list[SubQuestion]) -> None:
             # line by line, so a quoted list keeps its items on their own lines (2026-10-13: the
             # proof-of-English exemptions came out as one line "... is met: - Native speaker ...
             # - Two years ...")
-            grounded = grounded_lines(reply, sq.context, dropped=sq.dropped) if reply else ""
+            grounded = grounded_lines(reply, sq.context, dropped=sq.dropped, question=part) if reply else ""
             # the parts of one item share a context, so the second answer often repeats the
             # first one in other words (observed: the exam deadlines twice) - keep it once
             lines = []
@@ -594,9 +558,7 @@ MAX_SITUATION_FACTS = 1          # one fact, one link - General information stay
 
 
 def situation_facts(preface: str, hits: list[SourceHit], chat: Callable[[ChatPrompt], str]) -> list[tuple[str, str]]:
-    """[(fact, source url)] from the sources about the situation in the preface (e.g. "the
-    university does not issue late-arrival letters" for a student with a visa delay).
-    Every fact goes through the same grounding check as the item answers."""
+
     if not preface or not hits:
         return []
     reply = chat(build_situation_facts_prompt(preface, hits)).strip()
@@ -623,12 +585,7 @@ def assemble_answer(
     chat: Callable[[ChatPrompt], str],
     preface_hits: list[SourceHit] = (),
 ) -> str:
-    """Fixed layout, built in code. The small generated parts are validated too: titles
-    (2-8 words, else the sub-question itself), General information (a fact from the sources
-    about the user's situation, see situation_facts) and Next steps (only what the validated
-    answers say). General information is left out when the sources state no such fact: a
-    restatement of the user's own message told them nothing new (removed 2026-10-27).
-    If NO item is covered, the reply is NOTHING_COVERED_TEXT alone (said once)."""
+
     if all(sq.answer == NOT_COVERED_TEXT for sq in sub_questions):
         # nothing answered at all: one message, no layout, no extra model calls
         for sq in sub_questions:
@@ -674,12 +631,10 @@ def answer_multipart(
     sub_questions: list[SubQuestion],
     chat: Callable[[ChatPrompt], str],
     preface_hits: list[SourceHit] = (),
-    attachment_text: str | None = None,
 ) -> str:
     """Stages 3-5 for sub-questions whose contexts are already retrieved. preface_hits:
-    chunks retrieved for the situation described before the questions. attachment_text: a
-    PDF the user attached (see generate_answers)."""
-    generate_answers(sub_questions, chat, attachment_text)
+    chunks retrieved for the situation described before the questions."""
+    generate_answers(sub_questions, chat)
     validate_grounding(sub_questions)
     return assemble_answer(preface, sub_questions, chat, preface_hits)
 

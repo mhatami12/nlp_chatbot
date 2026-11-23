@@ -8,15 +8,14 @@ import src.vectordb.chroma_client  # noqa: F401 - configure Chroma cache paths b
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from src.api.routes import ask, health, sessions, suggested_questions
+from src.api.routes import ask, health, suggested_questions
 from src.config import settings
 from src.embeddings.embeddings import configure_llamaindex_embed_model, warm_up_embed_model
 from src.llm.model_provider import _resolve_device, configure_llamaindex_llm, warm_up_llm
-from src.services.db import init_db
 from src.utils.logging_config import setup_logging
+from src.utils.request_id import RequestIdMiddleware
 
 setup_logging()
-init_db()
 
 logger = logging.getLogger(__name__)
 
@@ -34,10 +33,10 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="NLP Chatbot", version="0.1.0", lifespan=lifespan)
+app.add_middleware(RequestIdMiddleware)
 
 app.include_router(health.router)
 app.include_router(ask.router, prefix="/api")
-app.include_router(sessions.router, prefix="/api")
 app.include_router(suggested_questions.router, prefix="/api")
 
 app.mount(

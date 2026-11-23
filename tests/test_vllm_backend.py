@@ -1,6 +1,3 @@
-"""The generator is the vLLM server, called over its OpenAI-compatible API
-(src/llm/model_provider.py VLLMChatLLM). No server is needed here:
-httpx.post is replaced by a fake that returns a recorded reply."""
 import logging
 from unittest.mock import patch
 
@@ -48,7 +45,9 @@ def test_chat_sends_the_messages_to_the_chat_completions_endpoint():
     assert response.raw == REPLY
     url = post.call_args.args[0]
     assert url == "http://vllm.test:8010/v1/chat/completions"        # no double slash
-    assert post.call_args.kwargs["headers"] == {"Authorization": "Bearer sk-test"}
+    headers = post.call_args.kwargs["headers"]
+    assert headers["Authorization"] == "Bearer sk-test"
+    assert headers["X-Request-Id"].startswith("-")      # no HTTP request here, so no request id
     body = post.call_args.kwargs["json"]
     assert body["model"] == "Qwen/Qwen2.5-7B-Instruct-AWQ"
     assert body["messages"] == [{"role": "system", "content": "Use only the context."},

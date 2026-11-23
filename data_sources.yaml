@@ -8,6 +8,9 @@ sources:
   - url: https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii/faecher/computerlinguistik-und-digital-humanities/studium/studienangebot/natural-language-processing-master
     category: programs
     label: NLP master's program overview
+  - url: https://www.uni-trier.de/en/studium/studienangebot/studiengaenge-von-a-z/english-taught-masters-courses/natural-language-processing-master-of-science-1-subject-study-information-en
+    category: programs
+    label: NLP master's study information (programme co-ordinator)
   - url: https://www.uni-trier.de/fileadmin/studium/STUDIENVERLAUFSINFOS/ORDNUNGEN/PruefungsO/2-MA/FPO_MA/FPO_MA_NatLangProcessing/FPO_MA_NatLangProcessing_1F/FPO_MA_NatLangProc_1F_2020/3_LF_FPO_MSc_NatLanguageProcessing_1F_2026-02-24.pdf
     category: programs
     label: NLP master's subject regulations
@@ -20,6 +23,9 @@ sources:
   - url: https://www.uni-trier.de/en/studies/during-your-studies/examination-offices/examination-information-for-students
     category: requirements
     label: Examination information
+  - url: https://www.uni-trier.de/en/studies/during-your-studies/examination-offices/information-and-notes-on-the-organization-of-examinations/withdrawal-from-examination
+    category: requirements
+    label: Withdrawal from examination
   - url: https://www.uni-trier.de/en/studies/application-admission/faq
     category: admission
     label: Admission FAQ
@@ -35,6 +41,18 @@ sources:
   - url: https://github.com/cl-trier
     category: research
     label: CL Trier GitHub
+  - url: https://raw.githubusercontent.com/cl-trier/thesis/main/CL-Guideline-Thesis.pdf
+    category: research
+    label: CL thesis guideline
+  - url: https://raw.githubusercontent.com/cl-trier/thesis/main/CL-Proposal-Template.pdf
+    category: research
+    label: CL thesis proposal template
+  - url: https://raw.githubusercontent.com/cl-trier/thesis/main/Eigenstaendigkeitserklaerung.pdf
+    category: research
+    label: Declaration of independent work (German)
+  - url: https://raw.githubusercontent.com/cl-trier/thesis/main/Eigenstaendigkeitserklaerung_Englisch.pdf
+    category: research
+    label: Declaration of independent work (English)
   - url: https://www.uni-trier.de/en/studies/range-of-courses/range-of-courses-a-z/english-taught-masters-courses
     category: programs
     label: English-taught master's courses
@@ -51,9 +69,12 @@ sources:
     category: programs
     label: German as a Foreign Language courses (Language Center)
   - url: https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii/faecher/computerlinguistik-und-digital-humanities/studium/studienangebot/studienberatung
-    category: default contact
+    # ingested like every other source (it names the study advisor for the MSc NLP), and also
+    # the default contact: shown with the link when a question matches nothing
+    # (src/services/default_contact.py)
+    category: contact
+    default_contact: true
     label: Study advisory for Computer Linguistics and Digital Humanities, Natural Language Processing, nlp, NLP
-    # shown with the link when a question matches nothing (src/services/default_contact.py)
     contact_name: Dr. Simon Werner
   - url: https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii
     category: Contact Dean

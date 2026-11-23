@@ -9,6 +9,17 @@ logger = logging.getLogger(__name__)
 # The model's reply when the context does not answer the question at all.
 SUBQUESTION_NOT_ANSWERED = "NOT_ANSWERED"
 
+# 2026-11-22 "Is a Duolingo English Test accepted?" got NOT_ANSWERED although the context had the
+# full list of accepted tests. The sentence form passes grounding as a not-covered statement
+# (_NOT_COVERED_STATEMENT in multipart.py); "No, ..." would be dropped by the yes/no guard.
+NOT_IN_ACCEPTED_LIST_RULE = (
+    "If the user asks whether one specific item (for example a test, certificate, document or "
+    "degree) is accepted, and the context lists the accepted items but that item is not among them, "
+    f"do not reply {SUBQUESTION_NOT_ANSWERED}. Write one sentence of the form 'The available sources "
+    "do not include <the item> among the accepted <items>.' and then name every accepted item from "
+    "the context, copied word for word.\n"
+)
+
 
 def _chunk_order(chunk_id: str) -> list:
     """Sort key for chunk ids of one page: '..._s1_002' < '..._s1_010', '..._chunk2' < '..._chunk10'."""
@@ -16,14 +27,7 @@ def _chunk_order(chunk_id: str) -> list:
 
 
 def format_context(hits: list[SourceHit]) -> str:
-    """The retrieved chunks as numbered sources. Chunks of the same page form ONE source, in
-    the page's own order; sources keep the retrieval order (best-matching page first).
 
-    Observed 2026-10-12 ("What English proficiency proof is required?"): the page's list of
-    accepted tests was split over three chunks, which reached the model in rerank order
-    (intro, Abitur exemption, summary, TOEFL + other exemptions), each marked with "- " like
-    the list items inside them. The model then dropped MOI, C1, "within the last three years"
-    and TOEFL although all of it was in the context."""
     groups: dict[str, list[SourceHit]] = {}
     for hit in hits:
         groups.setdefault(hit.url or hit.source or hit.chunk_id or hit.text[:50], []).append(hit)
@@ -36,12 +40,6 @@ def format_context(hits: list[SourceHit]) -> str:
 
 
 def _join_page_chunks(texts: list[str]) -> str:
-    """The chunks of one page, without the lines a chunk repeats at its START from the chunks
-    before it: the "<section>:" heading every structured chunk begins with, and the list's
-    lead sentence a continuation chunk repeats (structured_html._pack). Observed 2026-10-13:
-    the proof-of-English context had "Applicants must prove ... C1 ..." and "Applicants are
-    exempt from providing above proof ..." twice each. Only leading lines are skipped, so a
-    module chunk of the study plan ("Sem.: Wi", "CP: 5" further down) is never shortened."""
     seen: set[str] = set()
     parts = []
     for text in texts:
@@ -66,23 +64,8 @@ class ChatPrompt:
         return f"[SYSTEM]\n{self.system}\n\n[USER]\n{self.user}"
 
 
-def with_attachment(user: str, attachment_text: str | None) -> str:
-    """The user message, plus the text of the PDFs the user attached to the question (if any;
-    one block per file, see api/routes/ask.py). The documents only describe the user's
-    situation; the answer still comes from the context."""
-    if not attachment_text:
-        return user
-    return (
-        f"{user}\n\n"
-        "The user attached documents to this question. Use them only to understand the user's "
-        "situation; answer from the context. Their text:\n"
-        f'"""\n{attachment_text}\n"""'
-    )
+def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
 
-
-def build_prompt(question: str, hits: list[SourceHit], attachment_text: str | None = None) -> ChatPrompt:
-    """Single-question prompt. Multi-part questions are answered item by item with the
-    build_*_prompt functions below (see src/retrieval/multipart.py)."""
     logger.info("Building prompt from %d hit(s)", len(hits))
     context = format_context(hits)
     system = (
@@ -105,6 +88,7 @@ def build_prompt(question: str, hits: list[SourceHit], attachment_text: str | No
         "source — do not silently ignore relevant details just because they come from a different source. "
         "Keep each source's facts clearly attributed to its own scenario rather than blending different "
         "scenarios into one rule. Do not mention the source numbers in your answer.\n"
+        + NOT_IN_ACCEPTED_LIST_RULE +
         "If the context does not contain the answer to the question at all, reply with exactly: "
         f"{SUBQUESTION_NOT_ANSWERED}\n"
         "If it contains only part of the answer, give that part and say explicitly what the context does not cover; do not guess.\n"
@@ -129,7 +113,7 @@ def build_prompt(question: str, hits: list[SourceHit], attachment_text: str | No
         "arithmetic to translate between them, since no such conversion factor exists in the source.\n"
         f"Context:\n{context}"
     )
-    prompt = ChatPrompt(system=system, user=with_attachment(question, attachment_text))
+    prompt = ChatPrompt(system=system, user=question)
     logger.info("Full prompt sent to model:\n%s", prompt.as_text())
     return prompt
 
@@ -144,8 +128,7 @@ def build_prompt(question: str, hits: list[SourceHit], attachment_text: str | No
 
 
 
-def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str | None = None,
-                             attachment_text: str | None = None) -> ChatPrompt:
+def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str | None = None) -> ChatPrompt:
     """One sub-question, or - when it asks two things ("Can I still register ...? Are there any
     deadlines ...?") - one part of it, answered from its own context. Each part gets its own
     call: asked both at once, the model (3B and 7B) replied NOT_ANSWERED for the whole item when
@@ -165,6 +148,7 @@ def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str
         "one group of them (for example a requirement for all applicants when the question asks about "
         "applicants from one country): give that rule, then add one sentence of the form 'The available "
         "sources do not mention <the specific case in the question>.'\n"
+        + NOT_IN_ACCEPTED_LIST_RULE +
         f"If the context does not answer the question, reply with exactly: {SUBQUESTION_NOT_ANSWERED}\n"
         "Otherwise reply with at most three sentences: first the direct answer, then at most two "
         "short explanations - if the context names a person or office to contact, include it. "
@@ -176,7 +160,7 @@ def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str
     )
     user = sub_question if not part or part == sub_question else (
         f"{sub_question}\n\nAnswer only this part of the question: {part}")
-    return ChatPrompt(system=system, user=with_attachment(user, attachment_text))
+    return ChatPrompt(system=system, user=user)
 
 
 def build_relevant_quote_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:

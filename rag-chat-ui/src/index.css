@@ -25,162 +25,113 @@ body {
   height: 100vh;
 }
 
-.sidebar {
-  width: 260px;
+/* side panel on the left of the chat (App.jsx): "New chat" at the top, the permanent
+   "please verify" reminder (ValidationNotice.jsx) at the bottom, in every browser and window
+   size; a very short window scrolls the panel, not the page. On narrow screens it is a strip
+   above the chat instead, away from the input box (see the media queries below). */
+.side-panel {
+  width: 240px;
   flex-shrink: 0;
-  background: var(--mist);
-  border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  overflow-y: auto;
+  background: var(--mist);
+  border-right: 1px solid var(--line);
   padding: 20px 16px;
-  position: relative;
+}
+.validation-notice {
+  /* pushes the reminder to the bottom; unlike justify-content: flex-end, the top stays
+     reachable when a short window makes the panel scroll */
+  margin-top: auto;
+  padding: 10px 12px;
+  border: 1px solid #e8c77a;
+  border-left: 4px solid #d99a00;
+  border-radius: 8px;
+  background: #fff8e6;
+  color: #5c4300;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.validation-notice-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.validation-notice-text {
+  margin: 0;
 }
 
-.sidebar-close-btn {
-  display: none;
+/* top of the side panel: the blue university emblem (links to uni-trier.de), then "New chat" */
+.side-panel-top {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
 }
-
-.sidebar-backdrop {
-  display: none;
-}
-
-.hamburger-btn {
-  display: none;
-}
-
-.new-chat {
+.uni-logo {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: var(--uni-blue);
-  color: #fff;
-  border: none;
-  padding: 10px 14px;
+  align-self: flex-start;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
+.uni-logo img {
+  display: block;
+  flex-shrink: 0;
+  width: auto;
+  height: 48px;
+}
+/* "Universität Trier" in the style of the university logo: "Universität" bold and dark,
+   "Trier" in the university blue; the programme name below it */
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.brand-name {
+  font-size: 17px;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.brand-uni {
+  font-weight: 700;
+  color: var(--ink);
+}
+.brand-trier {
+  font-weight: 400;
+  color: var(--uni-blue);
+}
+.brand-sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.25;
+  color: var(--muted);
+}
+
+/* "New chat" at the top of the side panel: clears the conversation (shown once there is one) */
+.new-chat-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding: 8px 12px;
   border-radius: 8px;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  margin-top: 16px;
-  margin-bottom: 22px;
 }
-.new-chat:hover {
-  background: var(--uni-blue-dark);
-}
-
-.section-label {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  color: var(--muted);
-  margin-bottom: 10px;
-}
-.history {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-.history-entry {
-  display: flex;
-  flex-direction: column;
-}
-.history-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 9px 10px;
-  border-radius: 6px;
-  font-size: 13px;
-  cursor: pointer;
-}
-.history-item.active {
-  background: var(--paper);
-  border: 1px solid var(--line);
-}
-.history-item:not(.active) {
-  opacity: 0.75;
-}
-.history-item:hover {
-  background: var(--paper);
-}
-.history-item-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.history-delete-btn {
-  display: none;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  padding: 4px;
-  border-radius: 4px;
-}
-.history-item:hover .history-delete-btn {
-  display: flex;
-}
-/* Touch devices have no :hover - reveal the delete button unconditionally
-   so it isn't hidden and unreachable on phones/tablets. */
-@media (hover: none) {
-  .history-delete-btn {
-    display: flex;
-  }
-}
-.history-delete-btn:hover {
-  background: var(--line);
-  color: #b3261e;
-}
-.history-confirm {
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: 8px;
-  cursor: default;
-  background: var(--paper);
-  border: 1px solid var(--line);
-}
-.confirm-text {
-  font-size: 12.5px;
-  color: var(--ink);
-}
-.confirm-actions {
-  display: flex;
-  gap: 6px;
-}
-.confirm-btn {
-  flex: 1;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 5px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: var(--paper);
-  cursor: pointer;
-}
-.confirm-btn:not(.confirm-btn-danger):hover {
+.new-chat-btn:hover {
   background: var(--mist);
-}
-.confirm-btn-danger {
-  background: #b3261e;
-  border-color: #b3261e;
-  color: #fff;
-}
-.confirm-btn-danger:hover {
-  background: #8f1e17;
-}
-.history-item-error {
-  font-size: 11px;
-  color: #b3261e;
-  padding: 2px 10px 6px;
+  color: var(--uni-blue);
 }
 
 .main {
@@ -244,9 +195,49 @@ body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* links inside an answer: blue, underlined, an "opens in a new tab" icon and a hover
+   background, so they read as links at a glance */
 .message-link {
   color: var(--uni-blue);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
   word-break: break-all;
+  border-radius: 4px;
+  padding: 0 2px;
+  transition: background-color 0.15s ease;
+}
+.message-link:hover,
+.message-link:focus-visible {
+  background: #eaf2fa;
+  text-decoration-thickness: 2px;
+}
+.message-link:focus-visible {
+  outline: 2px solid var(--uni-blue);
+  outline-offset: 1px;
+}
+.message-link-icon {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-left: 3px;
+}
+/* source chips are links too: blue label and the same icon */
+.source-chip-arrow {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+/* "Check the link below to verify ..." above every row of source links */
+.source-block {
+  display: block;
+}
+.source-hint {
+  display: block;
+  margin-top: 10px;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--muted);
+  white-space: normal;
 }
 /* one row of source chips: under an answer, or a multi-part item's "Source:" lines */
 .source-chips {
@@ -279,7 +270,7 @@ body {
   border-radius: 15px;
   border: 1px solid var(--line);
   background: #fff;
-  color: var(--muted);
+  color: var(--uni-blue);
   font-size: 12px;
   font-weight: 500;
   text-decoration: none;
@@ -287,7 +278,7 @@ body {
 }
 .source-chip:hover {
   background: var(--mist);
-  border-color: #c4cbd1;
+  border-color: var(--uni-blue);
   color: var(--uni-blue);
 }
 .source-chip-icon {
@@ -328,73 +319,27 @@ body {
   border-radius: 16px;
   padding: 14px 16px;
   display: flex;
-  align-items: center;
+  /* the badge and send button stay at the bottom when the question has several lines */
+  align-items: flex-end;
   gap: 10px;
   box-shadow: 0 2px 10px rgba(0, 60, 110, 0.06);
 }
-.search-bar input {
+.search-bar textarea {
   flex: 1;
+  align-self: center;
   border: none;
   outline: none;
+  font-family: inherit;
   font-size: 14px;
+  line-height: 1.5;
   background: transparent;
   color: var(--ink);
-}
-.attach-btn {
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.attach-btn:hover {
-  background: var(--mist);
-  color: var(--uni-blue);
-}
-.attachment-pills {
-  width: 100%;
-  max-width: 640px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-.attachment-pill {
-  width: fit-content;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 6px 4px 10px;
-  border: 1px solid var(--line);
-  border-radius: 15px;
-  background: var(--paper);
-  color: var(--muted);
-  font-size: 12px;
-}
-.attachment-name {
-  max-width: 260px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.attachment-pill button {
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  cursor: pointer;
-  padding: 2px;
-  border-radius: 50%;
-}
-.attachment-pill button:hover {
-  background: var(--mist);
+  resize: none;
+  /* one line at first; ChatMain grows it with its text up to about 8 lines, then it scrolls */
+  height: 21px;
+  max-height: 168px;
+  overflow-y: auto;
+  padding: 0;
 }
 .rag-badge {
   font-size: 11px;
@@ -442,94 +387,77 @@ body {
   color: var(--uni-blue);
 }
 
-/* Tablet and below: the sidebar leaves the flex flow and becomes an
-   off-canvas drawer (fixed, translated out of view, revealed by adding
-   .open) instead of just disappearing - the hamburger button + backdrop
-   are how it gets opened/closed again. */
-@media (max-width: 768px) {
-  .sidebar {
-    position: fixed;
-    top: 0;
-    left: 0;
-    height: 100vh;
-    width: min(280px, 84vw);
-    transform: translateX(-100%);
-    transition: transform 0.25s ease;
-    z-index: 100;
-    box-shadow: 2px 0 16px rgba(0, 0, 0, 0.15);
+/* medium windows (small laptops, tablets in landscape): a narrower panel leaves more
+   room for the chat */
+@media (max-width: 1100px) {
+  .side-panel {
+    width: 200px;
+    padding: 16px 12px;
   }
-  .sidebar.open {
-    transform: translateX(0);
-  }
-  .sidebar-close-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    position: absolute;
-    top: 12px;
-    right: 12px;
-    width: 40px;
+  .uni-logo img {
     height: 40px;
-    border: none;
-    background: transparent;
-    border-radius: 8px;
-    color: var(--muted);
-    cursor: pointer;
   }
-  .sidebar-close-btn:hover {
-    background: var(--paper);
+  .brand-name {
+    font-size: 15px;
   }
-  .sidebar-backdrop {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: rgba(15, 23, 31, 0.4);
-    z-index: 90;
+  .brand-sub {
+    font-size: 10.5px;
   }
-  .hamburger-btn {
-    display: flex;
+}
+
+@media (max-width: 768px) {
+  #root {
+    flex-direction: column;
+  }
+  .side-panel {
+    width: 100%;
+    overflow-y: visible;
+    gap: 8px;
+    padding: 8px 12px;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+  /* emblem on the left, "New chat" on the right, the reminder below them */
+  .side-panel-top {
+    flex-direction: row;
     align-items: center;
-    justify-content: center;
-    position: absolute;
-    top: 20px;
-    left: 24px;
-    width: 44px;
-    height: 44px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--paper);
-    color: var(--ink);
-    cursor: pointer;
-    z-index: 5;
+    justify-content: space-between;
+    gap: 12px;
   }
-  .hamburger-btn:hover {
-    background: var(--mist);
+  .uni-logo img {
+    height: 36px;
   }
-
-  /* First message bubble would otherwise render right under the
-     hamburger button once the sidebar is off-canvas and the thread fills
-     the full width. */
-  .main.chat-active {
-    padding-top: 76px;
-  }
-
-  /* iOS Safari zooms the page on focusing an <16px input; everything below
-     bumps to a ~44px minimum tap target per Apple/Google guidance. */
-  .search-bar input {
+  .brand-name {
     font-size: 16px;
   }
-  .new-chat {
-    min-height: 44px;
+  .brand-sub {
+    margin-top: 2px;
+    font-size: 11px;
   }
-  .history-item {
-    min-height: 44px;
-    padding: 12px 10px;
+  /* title and text in one flowing paragraph, so the strip above the chat stays low */
+  .validation-notice {
+    padding: 6px 10px;
+    font-size: 11.5px;
   }
-  .history-delete-btn {
-    width: 34px;
-    height: 34px;
+  .validation-notice-title {
+    display: inline-flex;
+    vertical-align: middle;
+    margin: 0 6px 0 0;
   }
-  .confirm-btn {
+  .validation-notice-text {
+    display: inline;
+  }
+  .main {
+    min-height: 0;
+  }
+  /* iOS Safari zooms the page on focusing an <16px input; everything below
+     bumps to a ~44px minimum tap target per Apple/Google guidance. */
+  .search-bar textarea {
+    font-size: 16px;
+    height: 24px;
+    max-height: 192px;
+  }
+  .new-chat-btn {
     min-height: 44px;
   }
   .chip {
@@ -544,18 +472,33 @@ body {
   }
 }
 
-@media (min-width: 769px) {
-  .sidebar-backdrop {
-    display: none;
-  }
-}
-
 @media (max-width: 480px) {
+  /* phones: a smaller emblem, and "New chat" becomes a "+" button (the label stays for screen
+     readers and as a tooltip), so the strip above the chat stays low */
+  .uni-logo img {
+    height: 32px;
+  }
+  .uni-logo {
+    gap: 8px;
+  }
+  .brand-name {
+    font-size: 15px;
+  }
+  .side-panel .new-chat-btn {
+    flex-shrink: 0;
+    width: 44px;
+    padding: 0;
+  }
+  .side-panel .new-chat-btn span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
   .main {
     padding: 16px;
-  }
-  .main.chat-active {
-    padding-top: 72px;
   }
   .headline {
     font-size: 22px;
@@ -577,16 +520,78 @@ body {
   .chip {
     font-size: 12px;
   }
-  .hamburger-btn {
-    top: 12px;
-    left: 12px;
-    width: 40px;
-    height: 40px;
-  }
-  .sidebar {
-    width: 84vw;
-  }
   .message {
     max-width: 90%;
   }
+}
+
+.consent-screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--mist);
+}
+
+.consent-card {
+  max-width: 520px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 32px;
+  color: var(--ink);
+}
+
+.consent-card h1 {
+  margin: 0 0 12px;
+  font-size: 1.4rem;
+  color: var(--uni-blue);
+}
+
+.consent-card p {
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.consent-check {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 20px 0;
+  cursor: pointer;
+}
+
+.consent-check input {
+  margin-top: 3px;
+}
+
+.consent-btn {
+  width: 100%;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--uni-blue);
+  color: #fff;
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.consent-btn:hover:not(:disabled) {
+  background: var(--uni-blue-dark);
+}
+
+.consent-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.consent-disclaimer {
+  margin: 16px 0 0;
+  padding: 12px 14px;
+  border-left: 4px solid var(--uni-blue);
+  border-radius: 6px;
+  background: var(--mist);
+  color: var(--ink);
+  line-height: 1.5;
 }

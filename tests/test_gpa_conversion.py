@@ -48,3 +48,28 @@ def test_grade_only_question_asks_for_missing_scale():
     assert "2.22 on 5.0 scale" in answer
     assert "1) Use 4.0 scale -> '3.98/4.0'" in answer
     assert "2) Use 5.0 scale -> '3.98/5.0'" in answer
+
+
+def test_nlp_eligibility_without_scale_asks_for_the_scale_and_shows_outcomes():
+    answer = try_answer_gpa_conversion(
+        "I am student. I want NLP study. I graduate CS. gpa: 2.9. Can I do master NLP?"
+    )
+    assert "Which scale" in answer
+    assert "minimum German grade of 2.3" in answer
+    assert "If 2.9 is already a German grade" in answer
+    assert "about 2.65" in answer
+
+
+def test_nlp_eligibility_with_scale_converts_and_compares():
+    answer = try_answer_gpa_conversion("CS bachelor, 3.4/4.0 GPA. Can I apply for the NLP master?")
+    assert "about 1.90" in answer
+    assert "meets the minimum grade of 2.3" in answer
+
+
+def test_nlp_eligibility_with_german_grade_is_compared_directly():
+    answer = try_answer_gpa_conversion("My German grade is 2.4 in linguistics, can I apply to the NLP master?")
+    assert "worse than the minimum grade of 2.3" in answer
+
+
+def test_questions_without_a_grade_value_are_not_intercepted():
+    assert try_answer_gpa_conversion("Can I apply to the NLP master with a minimum GPA?") is None

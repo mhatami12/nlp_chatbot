@@ -19,7 +19,7 @@ COPY requirements.txt .
 RUN pip install --index-url https://download.pytorch.org/whl/cpu \
         "torch==$(grep -i '^torch==' requirements.txt | cut -d= -f3)" \
  && pip install -r requirements.txt \
- && pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+ && python -c "import numpy, spacy; spacy.load('en_core_web_sm'); print('numpy', numpy.__version__, 'spacy', spacy.__version__)"
 
 COPY main.py data_sources.yaml ./
 COPY src ./src

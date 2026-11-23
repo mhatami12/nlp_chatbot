@@ -1,4 +1,3 @@
-
 import logging
 from typing import Any, Sequence
 
@@ -17,6 +16,7 @@ from llama_index.core.llms import (
 from llama_index.core.llms.callbacks import llm_chat_callback, llm_completion_callback
 
 from src.config import settings
+from src.utils.request_id import get_request_id, new_request_id
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +65,8 @@ class VLLMChatLLM(CustomLLM):
 
     def _post_chat(self, messages: list[dict]) -> dict:
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        # the same id as in our logs, so a request can also be found in the vLLM server's logs
+        headers["X-Request-Id"] = f"{get_request_id()}-{new_request_id()}"
         response = httpx.post(
             f"{self.api_base.rstrip('/')}/chat/completions",
             headers=headers,

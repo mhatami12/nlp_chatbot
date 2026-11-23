@@ -795,3 +795,143 @@ def test_multipart_item_lists_every_source_line():
     assert "\nSource: https://x.de/faq\nSource: https://x.de/application" in answer
     assert subs[0].source_url == "https://x.de/faq"
     assert subs[1].source_urls == []
+
+
+from src.retrieval import corpus_frequency  # noqa: E402
+from src.retrieval.spelling import correct_typos  # noqa: E402
+
+
+class _FakeCollection:
+    def __init__(self, documents):
+        self._documents = documents
+
+    def get(self, include):
+        return {"documents": self._documents}
+
+
+_KNOWLEDGE_BASE = _FakeCollection([
+    "Apply for the Natural Language Processing programme in PORTA.",
+    "The application deadline for the winter semester is 15 July.",
+    "Admission requirements: a Bachelor's degree in linguistics or computer science.",
+    "Natural Language Processing (M.Sc.): admission, application and modules.",
+    "The deadline for the summer semester application is 15 January. Apply early.",
+    "Admission requirements and the application fee are explained on the programme page.",
+])
+
+
+def _correct(text):
+    corpus_frequency.invalidate_cache()
+    try:
+        return correct_typos(text, _KNOWLEDGE_BASE)
+    finally:
+        corpus_frequency.invalidate_cache()
+
+
+def test_typos_are_corrected_to_words_of_the_knowledge_base():
+    assert _correct("How can I aply for Natural Langeage Processing?") == (
+        "How can I apply for Natural Language Processing?")
+    assert _correct("What are the admision requirments?") == "What are the admission requirements?"
+
+
+def test_correct_words_names_acronyms_and_urls_are_left_alone():
+    for text in [
+        "Can you recommend a restaurant near the campus?",
+        "I couldn't find the TOEFL and CGPA rules on StudIP",
+        "See https://www.uni-trier.de/en/studium or mail aply@uni-trier.de",
+    ]:
+        assert _correct(text) == text
+
+
+def test_typo_correction_never_breaks_a_question_when_the_vocabulary_cannot_be_read():
+    class Broken:
+        def get(self, include):
+            raise RuntimeError("Chroma is down")
+
+    corpus_frequency.invalidate_cache()
+    assert correct_typos("Natural Langeage Processing", Broken()) == "Natural Langeage Processing"
+
+
+def test_a_list_lead_in_that_restates_the_question_keeps_its_grounded_list():
+    # 2026-11-16: "The modules part of the program include:" failed the support check (its
+    # words come from the question), and the 5 correct module items were dropped with it
+    answer = (
+        "The modules part of the program include:\n"
+        "- Module 1: Machine Learning for Natural Language Understanding (10 LP)\n"
+        "- Module 4: Research Case Studies (15 LP)"
+    )
+    question = "Which modules are part of the program?"
+    assert grounded_lines(answer, MODULE_LIST_CHUNK_TEXT, question=question) == answer
+    # without the question the old behaviour stays: no lead-in, no list
+    assert grounded_lines(answer, MODULE_LIST_CHUNK_TEXT) == ""
+
+
+def test_a_list_lead_in_with_a_number_or_a_yes_no_is_still_dropped():
+    item = "\n- Module 1: Machine Learning for Natural Language Understanding (10 LP)"
+    for lead_in, question in [
+        ("The program has 13 modules:", "Does the program have 13 modules?"),
+        ("Yes, you can take all modules online:", "Can I take the modules online?"),
+    ]:
+        assert grounded_lines(lead_in + item, MODULE_LIST_CHUNK_TEXT, question=question) == ""
+
+
+from src.retrieval.postprocessors import _detect_question_categories  # noqa: E402
+
+
+def test_the_programme_name_does_not_make_a_question_a_language_requirements_question():
+    # "Natural Language Processing" contains "language"; 2026-11-22 the advisor question was
+    # filtered down to English-proficiency chunks
+    for question in ["give me Natural Language Processing advisor of university of trier",
+                     "give me nlp advisor of university of trier"]:
+        categories = _detect_question_categories(question)
+        assert "requirements" not in categories
+        assert "contact" in categories
+    # a real language question still is one
+    assert "requirements" in _detect_question_categories("Which English language tests do you accept?")
+
+
+from llama_index.core.schema import NodeWithScore, QueryBundle, TextNode  # noqa: E402
+
+from src.retrieval.postprocessors import VECTOR_DISTANCE_METADATA_KEY  # noqa: E402
+from src.retrieval.retrieval import _filter_reranked_nodes  # noqa: E402
+
+
+def _node(category: str, distance: float) -> NodeWithScore:
+    metadata = {"category": category, VECTOR_DISTANCE_METADATA_KEY: distance}
+    return NodeWithScore(node=TextNode(text=category, metadata=metadata), score=1.0)
+
+
+def test_language_test_names_make_a_question_a_requirements_question():
+    for question in ["is toefl accepted?", "do you accept ielts?", "is cambridge c1 enough?"]:
+        assert "requirements" in _detect_question_categories(question)
+
+
+def test_a_close_chunk_of_another_category_is_not_lost_to_distant_matching_chunks():
+    # 2026-11-22 "Is TOEFL accepted?": only "admission" was detected; the English proficiency
+    # page (requirements, 0.415) was dropped and the admission chunks were all above 0.45
+    close = _node("requirements", 0.415)
+    distant = [_node("admission", 0.47), _node("admission", 0.50)]
+    kept = _filter_reranked_nodes([close, *distant], QueryBundle("accepted?"))
+    assert kept == [close]
+
+
+def test_category_filter_still_applies_among_close_chunks():
+    matching, other = _node("admission", 0.40), _node("campus_life", 0.41)
+    assert _filter_reranked_nodes([other, matching], QueryBundle("how do i apply?")) == [matching]
+
+
+def test_a_test_missing_from_the_accepted_list_is_answered_with_the_list():
+    # 2026-11-22 "Is a Duolingo English Test accepted?" got NOT_ANSWERED; the prompt now asks for
+    # a not-included sentence plus the accepted tests, and that answer must survive grounding
+    from src.prompts.prompts import NOT_IN_ACCEPTED_LIST_RULE, build_subquestion_prompt
+    context = ("The following tests are accepted as proof of English proficiency:\n"
+               "- IELTS / IELTS Academic Online (total score of at least 6.5 points)\n"
+               "- Cambridge Certificate in Advanced English (CAE)")
+    hits = [SourceHit(text=context, source="english", distance=1.0)]
+    for prompt in (build_prompt("Is a Duolingo English Test accepted?", hits),
+                   build_subquestion_prompt("Is a Duolingo English Test accepted?", hits)):
+        assert NOT_IN_ACCEPTED_LIST_RULE in prompt.system
+    reply = ("The available sources do not include the Duolingo English Test among the accepted tests.\n"
+             "- IELTS / IELTS Academic Online (total score of at least 6.5 points)\n"
+             "- Cambridge Certificate in Advanced English (CAE)")
+    assert grounded_lines(reply, context, question="Is a Duolingo English Test accepted?") == reply
+

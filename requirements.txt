@@ -7,6 +7,7 @@ anyio==4.14.1
 attrs==26.1.0
 bcrypt==5.0.0
 beautifulsoup4==4.14.3
+blis==1.3.3
 build==1.5.0
 certifi==2026.6.17
 cffi==2.1.1
@@ -14,7 +15,9 @@ charset-normalizer==3.4.7
 chromadb==1.5.9
 click==8.4.2
 cryptography==50.0.1
+cymem==2.0.13
 durationpy==0.10
+https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 fastapi==0.139.0
 filelock==3.29.5
 flatbuffers==25.12.19
@@ -45,6 +48,7 @@ mdurl==0.1.2
 mmh3==5.2.1
 mpmath==1.3.0
 multidict==6.7.1
+murmurhash==1.0.15
 networkx==3.6.1
 numpy==2.5.1
 oauthlib==3.3.1
@@ -61,6 +65,7 @@ packaging==26.2
 pdfminer.six==20260107
 pdfplumber==0.11.10
 pillow==12.3.0
+preshed==3.0.13
 propcache==0.5.2
 protobuf==7.35.1
 pybase64==1.4.3
@@ -68,13 +73,13 @@ pydantic==2.13.4
 pydantic-settings==2.14.2
 pydantic_core==2.46.4
 Pygments==2.20.0
-PyPika==0.51.1
 pypdfium2==5.13.0
+PyPika==0.51.1
 pyproject_hooks==1.2.0
+pyspellchecker==0.9.1
 pytest==9.1.1
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.2
-python-multipart==0.0.32
 PyYAML==6.0.3
 referencing==0.37.0
 regex==2026.6.28
@@ -86,13 +91,15 @@ safetensors==0.8.0
 sentence-transformers==6.0.0
 sentencepiece==0.2.1
 setuptools==83.0.0
-spacy==3.8.0
 shellingham==1.5.4
 six==1.17.0
 soupsieve==2.8.4
+spacy==3.8.16
+srsly==2.5.3
 starlette==1.3.1
 sympy==1.14.0
 tenacity==9.1.4
+thinc==8.3.13
 tokenizers==0.22.2
 torch==2.13.0
 tqdm==4.68.3
@@ -107,6 +114,3 @@ watchfiles==1.2.0
 websocket-client==1.9.0
 websockets==16.0
 yarl==1.24.2
-
-spacy
-spacy
