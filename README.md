@@ -73,11 +73,11 @@ The knowledge base is the shared ChromaDB collection (`CHATBOT_COLLECTION_NAME`)
 - Curated Q&A entries are added separately with `scripts/ingest_manual_qa.py`, and a single new
   page with `scripts/add_source.py`.
 
-**Warning:** before every question, `ensure_ingested()` (`src/ingestion/ingestion.py`) checks the
-collection. If it is empty, if the chunking strategy changed, or if the categories no longer match
-`data_sources.yaml`, the **whole shared collection is deleted and rebuilt** from the crawled
-sources. The curated Q&A entries and the separately added chunks are not part of that rebuild,
-so `scripts/ingest_manual_qa.py` must be run again afterwards.
+Once at startup, `ensure_ingested()` (`src/ingestion/ingestion.py`) checks the collection. Only
+an **empty** collection is built automatically. If the chunking strategy changed or the categories
+no longer match `data_sources.yaml`, it only logs a warning: the collection is shared, and a
+rebuild deletes everything, including the curated Q&A entries and the separately added chunks.
+Rebuild by hand when needed (`run_ingestion()`, then `scripts/ingest_manual_qa.py` again).
 
 ## Requirements
 
@@ -177,6 +177,8 @@ All settings are environment variables prefixed with `CHATBOT_` (or lines in `.e
 | `CHATBOT_LOG_DIR` | `./logs` | Log files (rotated daily) |
 | `CHATBOT_LOG_LEVEL` | `INFO` | Log level |
 | `CHATBOT_LOG_BACKUP_DAYS` | `60` | Days of log files kept |
+| `CHATBOT_RATE_LIMIT_PER_MINUTE` | `20` | Questions per minute from one browser (IP address + the web UI's `X-Client-ID`); `0` turns the limit off |
+| `CHATBOT_RATE_LIMIT_PER_IP_PER_MINUTE` | `300` | Questions per minute from one IP address in total (people sharing one, e.g. in a seminar); `0` turns it off |
 | `CHATBOT_CACHE_DIR` | `./.cache` | Downloaded models (Hugging Face cache) |
 
 ## API
@@ -214,8 +216,10 @@ Response fields:
 - `prompt`: the prompt(s) sent to the model.
 - `categories_used`, `question`.
 
-Errors: `400` if the collection is empty, `422` for an invalid request, `503` if the automatic
-ingestion finds no reachable source.
+Errors: `400` if the collection is empty, `422` for an invalid request, `429` if one browser sends
+more than `CHATBOT_RATE_LIMIT_PER_MINUTE` questions within a minute (or one IP address more than
+`CHATBOT_RATE_LIMIT_PER_IP_PER_MINUTE`). The web UI sends a random id kept in the browser as
+`X-Client-ID`, so people who share one IP address each get their own limit.
 
 ## Logging and tracing
 
@@ -250,7 +254,10 @@ The tests do not contact the ChromaDB or vLLM server.
 `loadtest/run_questions.py` sends every question of a CSV file to a running chatbot and saves each
 answer next to its question. It only needs the Python standard library.
 
-1. Start the app (see Setup or Running with Docker), or use the server URL.
+1. Start the app (see Setup or Running with Docker), or use the server URL. All questions come
+   from one IP address without a client id, so start the app with `CHATBOT_RATE_LIMIT_PER_MINUTE=0`
+   and `CHATBOT_RATE_LIMIT_PER_IP_PER_MINUTE=0` for the test (otherwise everything after the
+   20th question in a minute gets `429`).
 2. Run the script from the project root:
 
 ```bash

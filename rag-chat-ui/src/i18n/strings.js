@@ -12,6 +12,7 @@ export const strings = {
   ],
   thinking: 'Thinking...',
   errorMessage: "Couldn't reach the assistant. Try again.",
+  rateLimitMessage: 'Too many questions in a short time. Please wait a minute and try again.',
   sourceSiteName: 'Trier University',
   send: 'Send',
   newLineHint: 'Enter to send, Shift+Enter for a new line',
