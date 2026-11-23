@@ -23,6 +23,9 @@ sources:
   - url: https://www.uni-trier.de/en/studies/during-your-studies/examination-offices/examination-information-for-students
     category: requirements
     label: Examination information
+  - url: https://www.uni-trier.de/en/studies/during-your-studies/examination-offices/information-and-notes-on-the-organization-of-examinations/withdrawal-from-examination
+    category: requirements
+    label: Withdrawal from examination
   - url: https://www.uni-trier.de/en/studies/application-admission/faq
     category: admission
     label: Admission FAQ
