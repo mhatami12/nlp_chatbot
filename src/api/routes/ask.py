@@ -61,6 +61,24 @@ def with_full_programme_name(query: str) -> str:
     return _NLP_ABBREVIATION.sub("Natural Language Processing", query)
 
 
+# "coordinator" in any spelling becomes the wording of the official page ("Programme
+# Co-ordinator"). 2026-11-24 "who is cordinator" got no answer: the typo correction only knows
+# words of the knowledge base, which spells it "Co-ordinator" (a hyphenated word it skips).
+# Vector distance to the study information page with the co-ordinator: "who is cordinator"
+# 0.619, "who is the programme co-ordinator" 0.461, "who is the natural language processing
+# programme co-ordinator" 0.296 (threshold 0.45) - so the programme name is added when missing.
+_COORDINATOR = re.compile(r"\b(?:(?:programme|program|study)\s+)?co+-?o?r+d+i+n+at[eo]r\b", re.IGNORECASE)
+_PROGRAMME_NAME = re.compile(r"\bNLP\b|natural\s+language\s+processing", re.IGNORECASE)
+
+
+def with_programme_coordinator(query: str) -> str:
+    if not _COORDINATOR.search(query):
+        return query
+    wording = "programme co-ordinator" if _PROGRAMME_NAME.search(query) else (
+        "Natural Language Processing programme co-ordinator")
+    return _COORDINATOR.sub(wording, query, count=1)
+
+
 def without_programme_name(query: str) -> str:
 
     if not _APPLY_FOR_PROGRAMME.search(query):
@@ -163,7 +181,7 @@ def _answer(query: str, k: int) -> AskResponse:
         )
     else:
         # typos and "NLP" first, so that e.g. "apply for Natural Langeage Processing" is recognised below
-        corrected_query = with_full_programme_name(correct_typos(query, collection))
+        corrected_query = with_full_programme_name(correct_typos(with_programme_coordinator(query), collection))
         retrieval_query = without_programme_name(corrected_query)
         programme_name_left_out = retrieval_query != corrected_query
         if programme_name_left_out:

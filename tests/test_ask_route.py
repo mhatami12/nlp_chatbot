@@ -350,3 +350,19 @@ def test_rate_limiter_counts_per_address_and_forgets_after_the_window():
     assert limiter.allow("b", 2, now=2)
     assert limiter.allow("a", 2, now=61)
 
+
+from src.api.routes.ask import with_programme_coordinator  # noqa: E402
+
+
+def test_coordinator_in_any_spelling_asks_for_the_nlp_programme_co_ordinator():
+    # 2026-11-24 "who is cordinator" got no answer (distance 0.619; with this wording 0.296)
+    for query in ["who is cordinator", "Who is the coordinator?", "who is the co-ordinator",
+                  "who is the programme coordinator", "Who is the program coordinater?"]:
+        rewritten = with_programme_coordinator(query)
+        assert "Natural Language Processing programme co-ordinator" in rewritten, rewritten
+    # the programme is already named: it is not added a second time
+    assert with_programme_coordinator("who is the NLP coordinator?") == "who is the NLP programme co-ordinator?"
+    # nothing else changes
+    assert with_programme_coordinator("How can I apply?") == "How can I apply?"
+    assert with_programme_coordinator("Who coordinates the exams?") == "Who coordinates the exams?"
+
