@@ -79,6 +79,13 @@ no longer match `data_sources.yaml`, it only logs a warning: the collection is s
 rebuild deletes everything, including the curated Q&A entries and the separately added chunks.
 Rebuild by hand when needed (`run_ingestion()`, then `scripts/ingest_manual_qa.py` again).
 
+Every write sets two metadata fields on each chunk, both Unix time in seconds (UTC):
+`created_at` (first time the chunk id was stored, kept when it is written again) and `updated_at`
+(last write). They can be used in filters, e.g. `collection.get(where={"updated_at": {"$gt": 1764500000}})`.
+Chunks written before this was added, or by other scripts, have no timestamps. Deletions made by
+the ingestion code and scripts are appended to `logs/chroma_deletions.jsonl` (time, machine,
+user, reason, ids) on the machine that made them (`src/vectordb/write_log.py`).
+
 ## Requirements
 
 - Python 3.12 or newer (the Docker image uses 3.12)

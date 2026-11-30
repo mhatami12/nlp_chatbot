@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.config import settings  # noqa: E402
 from src.ingestion.ingestion import ingest_documents  # noqa: E402
 from src.ingestion.web_loader import CrawlTarget, _fetch_url, _parse_response  # noqa: E402
+from src.vectordb.write_log import with_timestamps  # noqa: E402
 
 
 class _Capture:
@@ -76,7 +77,8 @@ def main():
         print("dry run - nothing written (use --apply)")
         return
     collection.upsert(ids=capture.ids, documents=capture.documents,
-                      metadatas=capture.metadatas, embeddings=capture.embeddings)
+                      metadatas=with_timestamps(collection, capture.ids, capture.metadatas),
+                      embeddings=capture.embeddings)
     print(f"done: collection now has {collection.count()} chunks; prefix {prefix}")
 
 

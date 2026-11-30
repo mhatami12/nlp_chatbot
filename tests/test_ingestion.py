@@ -382,3 +382,50 @@ def test_needs_reingestion_for_category_drift_false_when_source_not_yet_ingested
     collection = FakeCollection(n=5, chunks_by_url={})
 
     assert ingestion._needs_reingestion_for_category_drift(collection, sources_file) is False
+
+
+def _timestamp_collection(tmp_path):
+    import chromadb
+    client = chromadb.PersistentClient(path=str(tmp_path / "chroma_ts"))
+    return client.get_or_create_collection(name="timestamps", metadata={"hnsw:space": "cosine"},
+                                           embedding_function=DeterministicEmbeddingFunction())
+
+
+def test_every_written_chunk_gets_created_at_and_updated_at(tmp_path):
+    # the collection is shared and ChromaDB's API does not say when a chunk was written
+    collection = _timestamp_collection(tmp_path)
+    document = [{"id": "a", "source": "a", "url": "https://example.com/a", "category": "programs",
+                 "text": "The programme has five mandatory modules."}]
+    with patch("src.vectordb.write_log.time.time", return_value=1_000):
+        ingestion.ingest_documents(collection, document)
+    with patch("src.vectordb.write_log.time.time", return_value=2_000):
+        ingestion.ingest_documents(collection, document)
+
+    metadatas = collection.get(include=["metadatas"])["metadatas"]
+    assert metadatas and all(m["created_at"] == 1_000 and m["updated_at"] == 2_000 for m in metadatas)
+    assert collection.get(where={"updated_at": {"$gt": 1_500}})["ids"]
+
+
+def test_clearing_the_collection_records_the_deleted_ids(tmp_path, monkeypatch):
+    import json
+    from src.vectordb import write_log
+    monkeypatch.setattr(write_log.settings, "log_dir", tmp_path / "logs")
+    collection = _timestamp_collection(tmp_path)
+    collection.add(ids=["x1", "x2"], documents=["one", "two"])
+
+    ingestion._clear_collection(collection)
+
+    assert collection.count() == 0
+    entry = json.loads((tmp_path / "logs" / write_log.DELETIONS_FILE).read_text().splitlines()[-1])
+    assert entry["count"] == 2 and sorted(entry["ids"]) == ["x1", "x2"]
+    assert entry["reason"].startswith("full re-ingestion") and entry["deleted_at"] > 0
+
+
+def test_timestamps_without_a_stored_chunk_use_the_current_time():
+    from src.vectordb.write_log import with_timestamps
+
+    class NoGet:  # e.g. the capture object of scripts/add_source.py
+        pass
+
+    assert with_timestamps(NoGet(), ["a"], [{"url": "u"}], now=5) == [{"url": "u", "created_at": 5, "updated_at": 5}]
+

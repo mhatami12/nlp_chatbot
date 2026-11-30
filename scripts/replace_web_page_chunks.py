@@ -26,6 +26,7 @@ from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunct
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts.web_page_chunk_plan import plan, summary  # noqa: E402
 from src.ingestion.ingestion import CHUNK_STRATEGY_VERSION  # noqa: E402
+from src.vectordb.write_log import delete_chunks, with_timestamps  # noqa: E402
 
 PROD = "chroma_db"
 HOST, PORT = "<server-ip>", 8000
@@ -68,8 +69,9 @@ def main():
 
     for i, p in enumerate(todo, 1):
         embeddings = [[float(x) for x in e] for e in ef(p.texts)]
-        prod.delete(ids=p.old_ids)
-        prod.add(ids=p.new_ids, documents=p.texts, metadatas=p.metadatas, embeddings=embeddings)
+        metadatas = with_timestamps(prod, p.new_ids, p.metadatas)
+        delete_chunks(prod, p.old_ids, reason=f"replace_web_page_chunks: {p.url}")
+        prod.add(ids=p.new_ids, documents=p.texts, metadatas=metadatas, embeddings=embeddings)
         print(f"  [{i}/{len(todo)}] {len(p.old_ids)} -> {len(p.new_ids)}  {p.url}")
     print(f"\ndone: {before} -> {prod.count()} chunks (expected {before + delta})")
     print(f"peek chunk_strategy: {prod.peek(1)['metadatas'][0].get('chunk_strategy')} "
