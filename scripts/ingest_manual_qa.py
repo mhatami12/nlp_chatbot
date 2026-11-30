@@ -1,36 +1,3 @@
-#!/usr/bin/env python3
-"""Ingests curated, PII-cleaned manual Q&A pairs as retrievable RAG chunks.
-
-Reads eval_data/curated_manual_qa.yaml (a YAML list of {id, category, question,
-answer} entries - gitignored, placed manually, not part of the data_sources.yaml
-crawled-source pipeline). Each entry becomes exactly one synthesized chunk:
-
-    "Q: <question>\\nA: <answer>"
-
-The answer text itself is never altered - only the "Q: ... \\nA: ..." wrapper is
-added, to give the embedding something to match against question-shaped queries.
-Chunk metadata mirrors the schema used elsewhere in src/ingestion/ingestion.py
-(source, category, url, chunk_strategy, synthesized) with source/url clearly
-marked as "manual-qa:<id>" rather than a real crawled URL, plus a manual_qa=True
-flag so these chunks can be identified/reconstructed later without relying on
-the id or url pattern.
-
-Deliberately separate from run_ingestion()/ensure_ingested(): those wipe and
-rebuild the entire collection from crawled sources only (see the TODOs above
-_clear_collection() and run_ingestion() in src/ingestion/ingestion.py), so this
-script must be re-run after any full re-ingestion event to restore these chunks.
-
-Chunk ids are deterministic ("manual_qa_<id>_chunk0"), so re-running this
-script (even with different answer text for the same id) upserts in place
-rather than duplicating.
-
-Connects via src.vectordb.chroma_client.get_collection(), the same
-client/collection the rest of the app uses (respects CHATBOT_CHROMA_HOST/.env).
-
-Usage:
-    python scripts/ingest_manual_qa.py            # dry run (default): report only, no writes
-    python scripts/ingest_manual_qa.py --apply     # perform the upsert
-"""
 import argparse
 import sys
 from collections import Counter
@@ -42,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.ingestion.ingestion import CHUNK_STRATEGY_VERSION
 from src.vectordb.chroma_client import get_collection
+from src.vectordb.write_log import with_timestamps
 
 QA_FILE = Path(__file__).resolve().parent.parent / "eval_data" / "curated_manual_qa.yaml"
 
@@ -149,7 +117,7 @@ def main() -> None:
         ids=ids,
         embeddings=embeddings,
         documents=texts,
-        metadatas=metadatas,
+        metadatas=with_timestamps(collection, ids, metadatas),
     )
     print(f"Upserted {len(ids)} chunk(s).")
 

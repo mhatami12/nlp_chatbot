@@ -15,6 +15,7 @@ from src.chunking.chunking import (
     find_program_duration_source,
 )
 from src.config import settings
+from src.vectordb.write_log import delete_chunks, with_timestamps
 from src.retrieval.corpus_frequency import invalidate_cache as invalidate_corpus_frequency_cache
 
 # Extractors that scan a single document's raw text for a specific fact pattern and
@@ -110,8 +111,7 @@ def _clear_collection(collection: "chromadb.Collection") -> None:
     """
     existing = collection.get(include=[])
     ids = existing.get("ids", []) if existing else []
-    if ids:
-        collection.delete(ids=ids)
+    delete_chunks(collection, ids, reason="full re-ingestion (run_ingestion)")
 
 
 def _needs_reingestion_for_chunk_strategy(collection: "chromadb.Collection") -> bool:
@@ -293,7 +293,7 @@ def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -
             ids=batch_ids,
             embeddings=batch_embeddings,
             documents=batch_texts,
-            metadatas=batch_metadatas,
+            metadatas=with_timestamps(collection, batch_ids, batch_metadatas),
         )
 
     logger.info("Upsert complete: %d chunk(s) total", len(ids))
