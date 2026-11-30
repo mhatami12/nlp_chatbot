@@ -30,13 +30,21 @@ def with_timestamps(collection, ids: list[str], metadatas: list[dict], now: int 
             for chunk_id, meta in zip(ids, metadatas)]
 
 
+def _user() -> str:
+    # getpass.getuser() fails in a container whose user id has no name; the record is still written
+    try:
+        return getpass.getuser()
+    except Exception:  # noqa: BLE001
+        return "?"
+
+
 def record_deletion(collection_name: str, ids: list[str], reason: str, now: int | None = None) -> None:
     now = int(time.time()) if now is None else now
     entry = {
         "deleted_at": now,
         "deleted_at_utc": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"),
         "machine": socket.gethostname(),
-        "user": getpass.getuser(),
+        "user": _user(),
         "collection": collection_name,
         "reason": reason,
         "count": len(ids),
