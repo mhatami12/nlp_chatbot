@@ -287,12 +287,24 @@ def unsupported_facts(sentence: str, support: str) -> list[str]:
 # "Yes, additional Computer Science electives can be counted ..." - the context only names whom
 # to contact / which modules count; the yes/no verdict was the model's own (every word of the
 # sentence is in the context's question line, so rule b could not catch it).
+# A verdict whose statement the context itself makes is kept, though: 2026-11-24 "Yes, TOEFL is
+# accepted as proof of English language proficiency." was dropped (the page only lists the
+# accepted tests) and the answer became "not covered". The rest of the sentence must be stated in
+# the context's own text, not in its question lines ("Q: ..."), where the false verdicts above
+# took their words from.
 _YES_NO_START = re.compile(r"^(Yes|No)\b")
+YES_NO_STATEMENT_SUPPORT = 0.9
 
 
 def unsupported_yes_no(sentence: str, support: str) -> bool:
     m = _YES_NO_START.match(sentence)
-    return bool(m) and not re.search(rf"\b{m.group(1)}[.,!]", support)
+    if not m or re.search(rf"\b{m.group(1)}[.,!]", support):
+        return False
+    statement = sentence[m.end():].lstrip(" ,.!:")
+    answer_text = "\n".join(line for line in support.splitlines() if not line.lstrip().startswith("Q:"))
+    stated = (bool(statement) and not unsupported_facts(statement, answer_text)
+              and support_ratio(statement, answer_text) >= YES_NO_STATEMENT_SUPPORT)
+    return not stated
 
 
 def grounded_text(text: str, support: str, max_sentences: int = 3, dropped: list[str] | None = None) -> str:

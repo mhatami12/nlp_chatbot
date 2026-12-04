@@ -10,14 +10,15 @@ logger = logging.getLogger(__name__)
 SUBQUESTION_NOT_ANSWERED = "NOT_ANSWERED"
 
 # 2026-11-22 "Is a Duolingo English Test accepted?" got NOT_ANSWERED although the context had the
-# full list of accepted tests. The sentence form passes grounding as a not-covered statement
-# (_NOT_COVERED_STATEMENT in multipart.py); "No, ..." would be dropped by the yes/no guard.
+# full list of accepted tests. 2026-11-30 the ready-made sentence this rule used to give ("The
+# available sources do not include <the item> among the accepted <items>.") was copied into
+# unrelated answers ("… do not include ECTS among the credit points …" instead of "120 LP"),
+# so the rule no longer gives a sentence to copy.
 NOT_IN_ACCEPTED_LIST_RULE = (
-    "If the user asks whether one specific item (for example a test, certificate, document or "
+    "Only if the user asks whether one specific item (for example a test, certificate, document or "
     "degree) is accepted, and the context lists the accepted items but that item is not among them, "
-    f"do not reply {SUBQUESTION_NOT_ANSWERED}. Write one sentence of the form 'The available sources "
-    "do not include <the item> among the accepted <items>.' and then name every accepted item from "
-    "the context, copied word for word.\n"
+    f"do not reply {SUBQUESTION_NOT_ANSWERED}: say that the available sources do not include it, "
+    "and then name every accepted item from the context, copied word for word.\n"
 )
 
 

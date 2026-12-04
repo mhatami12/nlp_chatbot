@@ -92,12 +92,41 @@ def _is_too_common(candidate: str, collection: "chromadb.Collection") -> bool:
     return frequency > _MAX_KEYWORD_DOCUMENT_FREQUENCY
 
 
+# words of the programme name (src/retrieval/rewrite.py writes it in full) and openings of
+# e-mails, which spaCy tags as proper nouns when they are capitalised
+_NOT_NAMES = {"natural", "language", "processing", "dear", "hello", "hi", "good"}
+
+
+def _names_lost_in_lower_case(question: str, keywords: set[str]) -> list[str]:
+    doc = nlp(question)
+    # places are left out, as in _extract_keywords ("Trier", "Germany")
+    places = {token.i for ent in doc.ents if ent.label_ == "GPE" for token in ent}
+    names = []
+    for token in doc:
+        word = token.text.strip()
+        if (
+            token.pos_ == "PROPN"
+            and token.i not in places
+            and len(word) > 2
+            and not word.endswith(".")  # titles and abbreviations: "Prof.", "Dr.", "M.Sc."
+            and word.replace(".", "").isalpha()
+            and word.lower() not in keywords
+            and word.lower() not in _KEYWORD_STOPWORDS
+            and word.lower() not in _NOT_NAMES
+        ):
+            names.append(word)
+    return names
+
+
 def _extract_keywords(
     question: str,
     max_keywords: int = 6,
     collection: "chromadb.Collection | None" = None,
 ) -> list[str]:
-    doc = nlp(question)
+    # the keywords come from the question in lower case, so that "How"/"how" or
+    # "Natural"/"natural" give the same keywords; names are added from the question as typed
+    # (_names_lost_in_lower_case)
+    doc = nlp(question.lower())
 
     keywords: list[str] = []
 
@@ -167,20 +196,23 @@ def _extract_keywords(
 
             keywords.append(word)
 
-    # 3. Remove duplicates while preserving order
+    # 3. Names that only the question as typed shows
+    keywords.extend(_names_lost_in_lower_case(question, set(keywords)))
+
+    # 4. Remove duplicates while preserving order
     unique_keywords: list[str] = []
     seen: set[str] = set()
 
     for keyword in keywords:
-        if keyword not in seen:
-            seen.add(keyword)
+        if keyword.lower() not in seen:
+            seen.add(keyword.lower())
             unique_keywords.append(keyword)
 
     # Keep a copy before corpus-frequency filtering so that an aggressive
     # frequency filter cannot make the keyword retriever completely empty.
     pre_frequency_filter_keywords = unique_keywords.copy()
 
-    # 4. Corpus-wide document-frequency filter
+    # 5. Corpus-wide document-frequency filter
     if collection is not None and unique_keywords:
         unique_keywords = [
             keyword
@@ -193,7 +225,7 @@ def _extract_keywords(
         if not unique_keywords:
             unique_keywords = pre_frequency_filter_keywords
 
-    # 5. Limit number of keywords
+    # 6. Limit number of keywords
     return unique_keywords[:max_keywords]
 
 
@@ -370,50 +402,6 @@ def _ensure_mandatory_module_list_complete(question: str, hits: list[SourceHit],
 
     return answer
 
-
-# manual-qa:23 ("after enrollment, can I apply for late arrival due to a visa delay")
-# and manual-qa:10 ("visa delayed - can I enroll late") describe related but distinct
-# scenarios - see build_prompt's cross-entry synthesis instruction in
-# src/prompts/prompts.py. Confirmed (see investigation) that even an explicit,
-# example-driven prompt instruction to pull relevant facts from other retrieved
-# entries does not reliably make the model include manual-qa:10's grace-period figure
-# when manual-qa:23 is the top-ranked/primary source, so this is a deterministic
-# backstop rather than relying on prompt compliance alone (same rationale as
-# _strip_fabricated_ects_conversion). Narrowly scoped to this one chunk-id pair, not a
-# general blend-everything mechanism, to avoid the blending/fabrication risk a broader
-# rule would carry (see §9.2/§9.3).
-RELATED_ENTRY_FACT_PRIMARY_SOURCE = "manual-qa:23"
-RELATED_ENTRY_FACT_SECONDARY_SOURCE = "manual-qa:10"
-RELATED_ENTRY_FACT_MARKER = "two to three weeks"
-
-
-def _ensure_related_entry_facts_included(answer: str, hits: list[SourceHit]) -> str:
-    if not hits or hits[0].source != RELATED_ENTRY_FACT_PRIMARY_SOURCE:
-        return answer
-    if RELATED_ENTRY_FACT_MARKER in answer.lower():
-        return answer
-
-    secondary_hit = next(
-        (h for h in hits if h.source == RELATED_ENTRY_FACT_SECONDARY_SOURCE), None
-    )
-    if secondary_hit is None:
-        return answer
-
-    secondary_answer = secondary_hit.text.split("\nA:", 1)[-1].strip()
-    sentences = re.split(r"(?<=[.!?])\s+", secondary_answer)
-    grace_period_sentence = next(
-        (s.strip() for s in sentences if RELATED_ENTRY_FACT_MARKER in s.lower()), None
-    )
-    if grace_period_sentence is None:
-        return answer
-
-    return (
-        f"{answer.rstrip()}\n\n"
-        "Note: that specific policy is about formally applying for late-arrival status "
-        "after enrollment. If you are instead referring to simply arriving a little "
-        "later than the semester start, a related but different situation applies: "
-        f"{grace_period_sentence}"
-    )
 
 _SEMESTER_NAMES = {"Wi": "winter", "Su": "summer"}
 _URL_PATTERN = re.compile(r"https?://\S+")
@@ -652,11 +640,13 @@ def retrieve(
     collection: "chromadb.Collection", question: str, k: int | None = None
 ) -> tuple[list[SourceHit], list[str]]:
     k = k or settings.default_k
-    # the search uses the question in lower case, so that "How"/"how" or "Natural"/"natural"
-    # give the same embedding, the same keywords and therefore the same sources
+    # the embedding, the reranking and the categories use the question in lower case, so that
+    # "How"/"how" or "Natural"/"natural" give the same sources; the keyword leg gets the question
+    # as typed, because spaCy only recognises names when they are capitalised (see
+    # _names_lost_in_lower_case)
+    query_bundle = QueryBundle(query_str=question, custom_embedding_strs=[question.lower()])
     question = question.lower()
     retriever = _build_fusion_retriever(collection)
-    query_bundle = QueryBundle(question)
 
     started = time.monotonic()
     candidate_nodes = retriever.retrieve(query_bundle)
@@ -707,12 +697,15 @@ def _log_stop_reason(response) -> None:
 
 def answer_question(
     collection: "chromadb.Collection", question: str, k: int | None = None,
+    search_query: str | None = None,
 ) -> AnswerResult:
+    # search_query: the question with search-only rewrites (src/retrieval/rewrite.py); the
+    # prompt always gets `question`
     logger.info("Answering question via LlamaIndex pipeline: %r", question)
     if collection.count() == 0:
         raise EmptyCollectionError("Collection is empty and automatic ingestion did not populate it.")
 
-    hits, categories_used = retrieve(collection, question, k)
+    hits, categories_used = retrieve(collection, search_query or question, k)
 
     # Multi-part message (see src/retrieval/multipart.py for the whole flow):
     # stage 1 decomposition + stage 2 one retrieval pass per sub-question happen here,
@@ -760,8 +753,7 @@ def answer_question(
         answer = _strip_fabricated_ects_conversion(answer)
         answer = _strip_false_acknowledgment_of_user_details(answer, question)
         # The mandatory-module guard rebuilds the WHOLE answer, so it only runs for single
-        # questions; the grace-period guard checks the whole-question rank-#1 hit.
-        answer = _ensure_related_entry_facts_included(answer, general_hits)
+        # questions.
         answer = _expand_semester_abbreviations(answer)
         answer = _strip_urls_from_text(answer)
         prompt_text = "\n\n".join(p.as_text() for p in prompts_sent)
@@ -787,7 +779,6 @@ def answer_question(
         answer = _strip_fabricated_ects_conversion(answer)
         answer = _strip_false_acknowledgment_of_user_details(answer, question)
         answer = _ensure_mandatory_module_list_complete(question, hits, answer)
-        answer = _ensure_related_entry_facts_included(answer, hits)
         answer = _expand_semester_abbreviations(answer)
         answer = _strip_urls_from_text(answer)
         prompt_text = chat_prompt.as_text()
