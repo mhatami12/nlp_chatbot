@@ -132,8 +132,8 @@ variables. Open `http://127.0.0.1:8000/`. The API docs (Swagger UI) are at
 
 ## Running with Docker
 
-The Docker setup is meant for a server without a GPU: the image installs the CPU-only build of
-torch, and `docker-compose.yml` sets `CHATBOT_DEVICE=cpu`.
+By default the Docker setup is meant for a server without a GPU: the image installs the CPU-only
+build of torch, and `docker-compose.yml` sets `CHATBOT_DEVICE=cpu`. For a GPU, see below.
 
 1. Put the `.env` described above next to `docker-compose.yml`.
 2. Build and start:
@@ -144,12 +144,28 @@ torch, and `docker-compose.yml` sets `CHATBOT_DEVICE=cpu`.
    ```
 
 - The frontend is built inside the image, so no `npm` is needed on the server.
-- The app listens on port 8000.
+- The app listens on port 8000, or on `CHATBOT_PORT` from `.env` (e.g. `CHATBOT_PORT=8080` on a
+  server where ChromaDB already uses port 8000).
 - Logs and the downloaded models are kept in `./var`, so they survive rebuilding the image.
 - `OMP_NUM_THREADS` / `MKL_NUM_THREADS` in `docker-compose.yml` should match the number of CPU
   cores of the server.
 - After a code change: `git pull` and `docker compose up -d --build`. After a change of `.env`
   only: `docker compose up -d`.
+
+### On the GPU server
+
+`docker-compose.gpu.yml` runs the query embedding and the reranking on the GPU: it builds the image
+with the CUDA build of torch, gives the container the GPU and 2 CPU cores, and sets
+`CHATBOT_DEVICE=cuda`. bge-m3 is then loaded in float16 (about 1.1 GB). vLLM on the same GPU has to
+leave room for it (`--gpu-memory-utilization 0.75` on the 11 GB 2080 Ti), since Docker cannot limit
+the GPU memory of a container.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+```
+
+ChromaDB's own copy of bge-m3 is only used for ingestion and stays on the CPU
+(`CHATBOT_CHROMA_EMBEDDING_DEVICE=cpu`).
 
 ## Configuration
 

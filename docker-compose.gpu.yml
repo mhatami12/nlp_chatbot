@@ -1,0 +1,16 @@
+services:
+  chatbot:
+    image: nlp-chatbot-gpu
+    build:
+      args:
+        TORCH_INDEX: https://download.pytorch.org/whl/cu128
+    environment:
+      CHATBOT_DEVICE: cuda
+    cpus: 2
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
