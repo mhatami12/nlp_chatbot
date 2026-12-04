@@ -69,9 +69,6 @@ sources:
     category: programs
     label: German as a Foreign Language courses (Language Center)
   - url: https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii/faecher/computerlinguistik-und-digital-humanities/studium/studienangebot/studienberatung
-    # ingested like every other source (it names the study advisor for the MSc NLP), and also
-    # the default contact: shown with the link when a question matches nothing
-    # (src/services/default_contact.py)
     category: contact
     default_contact: true
     label: Study advisory for Computer Linguistics and Digital Humanities, Natural Language Processing, nlp, NLP
@@ -80,3 +77,7 @@ sources:
     category: Contact Dean
     label: Contact Dean of Faculty II
     contact_name: Dekanat Fachbereich II
+  - url: https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii/faecher/computerlinguistik-und-digital-humanities/team/prof-dr-achim-rettinger
+    category: contact
+    label: Prof. Dr. Achim Rettinger (Computational Linguistics team)
+    stop_at: "Publications"

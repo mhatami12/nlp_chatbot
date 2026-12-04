@@ -132,6 +132,10 @@ class SourceConfig:
     url: str
     category: str | None = None
     label: str | None = None
+    # heading at which the page is cut: the heading and everything after it are not ingested
+    # (e.g. "Publications" on a professor's page, whose co-author names would otherwise answer
+    # questions about other people)
+    stop_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +143,7 @@ class CrawlTarget:
     url: str
     category_hint: str | None = None
     seed_url: str | None = None
+    stop_at: str | None = None
 
 
 @dataclass
@@ -180,6 +185,7 @@ def load_source_urls(path: Path) -> list[SourceConfig]:
                     url=entry["url"],
                     category=entry.get("category"),
                     label=entry.get("label"),
+                    stop_at=entry.get("stop_at"),
                 )
             )
     logger.info("Loaded %d configured source URL(s) from %s", len(sources), path.resolve())
@@ -210,6 +216,32 @@ def _extract_text_from_html(content: bytes, base_url: str) -> str:
 
     lines = (line.strip() for line in soup.get_text(separator="\n").splitlines())
     return "\n".join(line for line in lines if line)
+
+
+def _same_text(a: str, b: str) -> bool:
+    return " ".join(a.split()).lower() == " ".join(b.split()).lower()
+
+
+def cut_html_at_heading(content: bytes, stop_at: str) -> bytes | None:
+    """The page without the first heading (h1-h6) reading `stop_at` and everything after it in
+    document order; None when the page has no such heading."""
+    soup = BeautifulSoup(content, "html.parser")
+    for heading in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
+        if _same_text(heading.get_text(" "), stop_at):
+            for element in list(heading.next_elements):
+                element.extract()
+            heading.extract()
+            return str(soup).encode("utf-8")
+    return None
+
+
+def cut_text_at_line(text: str, stop_at: str) -> str | None:
+    """The text before the first line reading `stop_at`; None when there is no such line."""
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if _same_text(line, stop_at):
+            return "\n".join(lines[:i]).rstrip()
+    return None
 
 
 def _table_row_to_text(header: list[str], row: list[str]) -> str | None:
@@ -296,16 +328,32 @@ def _parse_response(
 ) -> dict | None:
     """Extracts text content from an already-fetched response."""
     url = target.url
+    content = response.content
     content_type = response.headers.get("content-type", "")
     is_pdf = "pdf" in content_type.lower() or url.lower().endswith(".pdf")
+    if not is_pdf and target.stop_at:
+        content = cut_html_at_heading(content, target.stop_at)
+        if content is None:
+            # fails closed: the whole page would bring in the part that was to be left out
+            logger.warning("stop_at %r is not a heading of %s; the page is left out",
+                           target.stop_at, url)
+            return None
+        logger.info("Cut %s at the heading %r", url, target.stop_at)
     try:
         if is_pdf:
-            text = _extract_text_from_pdf(response.content)
+            text = _extract_text_from_pdf(content)
         else:
-            text = _extract_text_from_html(response.content, url)
+            text = _extract_text_from_html(content, url)
     except Exception as exc:
         logger.warning("Failed to parse %s: %s", url, exc)
         return None
+
+    if is_pdf and target.stop_at:
+        text = cut_text_at_line(text, target.stop_at)
+        if text is None:
+            logger.warning("stop_at %r is not a line of %s; the PDF is left out so that the part "
+                           "after it is not ingested", target.stop_at, url)
+            return None
 
     if not text:
         logger.warning("No text extracted from %s", url)
@@ -326,8 +374,8 @@ def _parse_response(
     if not is_pdf and _structured_html_applies(url):
         # Raw HTML for src/ingestion/structured_html.py (section-aware chunking of
         # uni-trier.de pages). In memory only - never stored in ChromaDB.
-        doc["html_bytes"] = response.content
-    if is_pdf:
+        doc["html_bytes"] = content
+    if is_pdf and not target.stop_at:  # the structured PDF chunks would contain the cut part
         # Raw bytes for src/ingestion/structured_pdf.py (verified structure-aware chunking
         # for a few table PDFs). In memory only - never stored in ChromaDB.
         doc["pdf_bytes"] = response.content
@@ -431,6 +479,7 @@ def crawl_web_documents(seed_urls: list[str | SourceConfig], config: CrawlConfig
                 url=_normalize_url(source.url),
                 category_hint=source.category,
                 seed_url=source.url,
+                stop_at=source.stop_at,
             )
         )
 
@@ -483,7 +532,11 @@ def crawl_web_documents(seed_urls: list[str | SourceConfig], config: CrawlConfig
                 continue
 
             # Extract links with nested link support
-            links = extract_links(response.content, target.url, include_text_links=config.enable_nested_links)
+            content = response.content
+            if target.stop_at:
+                # links of the cut part (e.g. publications) are not followed either
+                content = cut_html_at_heading(content, target.stop_at) or b""
+            links = extract_links(content, target.url, include_text_links=config.enable_nested_links)
             
             for link in links:
                 link = _normalize_url(link)

@@ -67,7 +67,10 @@ The knowledge base is the shared ChromaDB collection (`CHATBOT_COLLECTION_NAME`)
 
 - `data_sources.yaml` lists the seed pages. The crawler follows their links (also links written
   in the text) up to `CHATBOT_CRAWL_MAX_DEPTH` hops and `CHATBOT_CRAWL_MAX_PAGES` pages, within
-  `CHATBOT_CRAWL_ALLOWED_DOMAINS`.
+  `CHATBOT_CRAWL_ALLOWED_DOMAINS`. An entry with `stop_at: "<heading>"` is cut at that
+  heading: the heading and everything after it are not ingested and their links are not
+  followed (e.g. `stop_at: "Publications"` on a professor's page). If the page has no such
+  heading, it is left out and a warning is logged.
 - Web pages are chunked by section, PDFs with pdfplumber (text layer only, no OCR), the exam
   regulations by § and module.
 - Curated Q&A entries are added separately with `scripts/ingest_manual_qa.py`, and a single new
