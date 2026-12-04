@@ -3,7 +3,7 @@ services:
     image: nlp-chatbot-gpu
     build:
       args:
-        TORCH_INDEX: https://download.pytorch.org/whl/cu128
+        TORCH_INDEX: https://download.pytorch.org/whl/cu126
     environment:
       CHATBOT_DEVICE: cuda
     cpus: 2
