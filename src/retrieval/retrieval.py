@@ -642,9 +642,22 @@ def _node_to_source_hit(node_with_score: NodeWithScore) -> SourceHit:
 
 
 def _filter_reranked_nodes(nodes: list[NodeWithScore], query_bundle: QueryBundle) -> list[NodeWithScore]:
+    # distance threshold first, category filter second: the category filter falls back to all
+    # nodes only when none matches, so filtering by category first could keep only matching but
+    # distant chunks and drop the one close chunk ("Is TOEFL accepted?" was filtered to
+    # "admission" and lost the English proficiency page at distance 0.415, 2026-11-22)
     after_distance = DistanceThresholdPostprocessor(
         max_distance=settings.max_retrieval_distance
     ).postprocess_nodes(nodes, query_bundle)
+    # A short question is far from every whole paragraph: for "how to apply" the reranker put four
+    # chunks of the application page first (scores 1.2-2.6), but all were at 0.451-0.467 and the
+    # question got no answer (2026-12-07; "Who is Rettinger?": his own page at 0.452-0.492). Only
+    # when nothing is close enough, the chunks the cross-encoder rates as relevant are kept; a
+    # question with a close chunk is filtered exactly as before.
+    rescued = not after_distance and any(
+        (n.score or 0.0) >= settings.rerank_rescue_min_score for n in nodes)
+    if rescued:
+        after_distance = [n for n in nodes if (n.score or 0.0) >= settings.rerank_rescue_min_score]
     kept = CategoryFilterPostprocessor().postprocess_nodes(after_distance, query_bundle)
 
     categories = _detect_question_categories(query_bundle.query_str)
@@ -653,6 +666,9 @@ def _filter_reranked_nodes(nodes: list[NodeWithScore], query_bundle: QueryBundle
     lines = [f"distance threshold: chunks above {settings.max_retrieval_distance} are dropped "
              "(dist '-' = found by keyword only, always kept)",
              f"categories of the question: {categories or 'none (no category filter)'}"]
+    if rescued:
+        lines.append(f"no chunk within {settings.max_retrieval_distance}: the chunks with rerank score >= "
+                     f"{settings.rerank_rescue_min_score} are used instead")
     for i, n in enumerate(nodes, 1):
         distance = n.node.metadata.get(VECTOR_DISTANCE_METADATA_KEY)
         if id(n) in kept_ids:
@@ -663,7 +679,8 @@ def _filter_reranked_nodes(nodes: list[NodeWithScore], query_bundle: QueryBundle
             mark = "CAT"
         category = n.node.metadata.get("category", "general")
         lines.append(pipeline_log.chunk_line(
-            i, f"{pipeline_log.distance_text(n.node.metadata, VECTOR_DISTANCE_METADATA_KEY)} | category {category}",
+            i, f"{pipeline_log.distance_text(n.node.metadata, VECTOR_DISTANCE_METADATA_KEY)} | "
+               f"rerank {(n.score or 0.0):5.2f} | category {category}",
             n.node.metadata, n.node.get_content(), mark=mark))
     lines.append("KEPT = in the context for the model, DIST = dropped: too far, CAT = dropped: other category")
     pipeline_log.step(pipeline_log.FILTER,

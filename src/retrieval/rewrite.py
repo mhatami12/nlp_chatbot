@@ -21,8 +21,6 @@ _APPLY_FOR_PROGRAMME = re.compile(
 )
 
 
-# "NLP" / "nlp" is written out, so a question gives the same answer whether it says "NLP" or
-# "Natural Language Processing"
 _NLP_ABBREVIATION = re.compile(r"\bNLP\b", re.IGNORECASE)
 
 
@@ -131,6 +129,21 @@ def without_programme_name(query: str) -> str:
     return re.sub(r"\s+([?.!,])", r"\1", _APPLY_FOR_PROGRAMME.sub(r"\1", query)).strip()
 
 
+# "how to apply", "How can I apply?", "how do I apply." ... - the whole question is only "how do I
+# apply" (after "for NLP" was left out by without_programme_name)
+_ONLY_HOW_TO_APPLY = re.compile(
+    r"\s*(?:how\s+(?:can|do|should|could|would|may)\s+(?:i|we|one)|how\s+to|where\s+(?:can|do)\s+i)\s+apply"
+    r"[\s?.!]*",
+    re.IGNORECASE,
+)
+
+HOW_TO_APPLY = "how to apply"
+
+
+def as_the_apply_question(query: str) -> str:
+    return HOW_TO_APPLY if _ONLY_HOW_TO_APPLY.fullmatch(query) else query
+
+
 @dataclass
 class RewrittenQuery:
     original: str
@@ -146,11 +159,9 @@ def rewrite_query(query: str, collection: "chromadb.Collection") -> RewrittenQue
     # typos and "NLP" first, so that e.g. "apply for Natural Langeage Processing" is recognised below
     corrected = with_study_advisor(with_named_programme(
         with_full_programme_name(correct_typos(with_programme_coordinator(query), collection))))
-    question = without_programme_name(corrected)
-    programme_name_left_out = question != corrected
-    # step 5 only for the search: given "How many ECTS credit points (LP) ...", the model treated
-    # ECTS as a unit missing from the sources ("The available sources do not include ECTS credit
-    # points among the accepted units", 2026-11-30)
+    without_name = without_programme_name(corrected)
+    programme_name_left_out = without_name != corrected
+    question = as_the_apply_question(without_name)
     retrieval = with_english_proficiency(with_credit_point_terms(question))
     pipeline_log.step(pipeline_log.REWRITE, "REWRITE (before the search)", [
         f"before (as asked)        : {query!r}",

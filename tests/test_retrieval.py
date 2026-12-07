@@ -967,3 +967,22 @@ def test_the_keyword_leg_gets_the_question_as_typed_and_the_embedding_the_lower_
     query_bundle = fusion.retrieve.call_args.args[0]
     assert query_bundle.query_str == "Who is Rettinger?"
     assert query_bundle.embedding_strs == ["who is rettinger?"]
+
+
+def test_without_a_close_chunk_the_chunks_the_reranker_rates_relevant_are_kept():
+    # 2026-12-07 "how to apply": the four application-page chunks the reranker put first were at
+    # 0.451-0.467 and the question got no answer
+    relevant = [NodeWithScore(node=TextNode(text=t, metadata={"category": "admission",
+                                                              VECTOR_DISTANCE_METADATA_KEY: d}), score=s)
+                for t, d, s in [("PORTA", 0.451, 2.63), ("upload", 0.459, 1.64)]]
+    unrelated = NodeWithScore(node=TextNode(text="re-registration", metadata={
+        "category": "admission", VECTOR_DISTANCE_METADATA_KEY: 0.463}), score=-10.2)
+    assert _filter_reranked_nodes([*relevant, unrelated], QueryBundle("how to apply")) == relevant
+
+
+def test_a_close_chunk_is_not_joined_by_distant_well_rated_chunks():
+    # the rescue only applies when no chunk is close: otherwise the filter is unchanged
+    close = _node("requirements", 0.415)
+    distant = NodeWithScore(node=TextNode(text="admission", metadata={
+        "category": "admission", VECTOR_DISTANCE_METADATA_KEY: 0.47}), score=5.0)
+    assert _filter_reranked_nodes([close, distant], QueryBundle("accepted?")) == [close]
