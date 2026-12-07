@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     chunk_overlap: int = 50
     default_k: int = 4
     max_retrieval_distance: float = 0.45
+    rerank_rescue_min_score: float = 1.0
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     rerank_candidate_pool_size: int = 25
     programme_page_url: str = "https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii/faecher/computerlinguistik-und-digital-humanities/studium/studienangebot/natural-language-processing-master"

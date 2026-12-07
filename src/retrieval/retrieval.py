@@ -438,13 +438,6 @@ def _expand_semester_abbreviations(answer: str) -> str:
     return "".join(out)
 
 
-
-# No URL inside the answer text (2026-10-12: the model copied the markdown link of
-# manual-qa:23 into its sentence - "contact the Admissions Office ([Trier University ...]
-# (https://www.uni-trier.de/...)) directly"). Links are shown only as source chips: the
-# chip under a single answer and the "Source: <url>" lines under multi-part items, which
-# are kept. A markdown link keeps its label verbatim, a bare URL is dropped together with
-# a dangling "see" / "at" / ":" in front of it. Done in code, after grounding and the guards.
 _MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\(\s*(?:https?://|mailto:|www\.)[^)\s]*\s*\)")
 _BARE_URL = re.compile(
     r"(?P<pre>(?:\s+(?:see|visit|at|under|on|via|here))?\s*:?\s*)"
@@ -592,12 +585,6 @@ def _build_fusion_retriever(collection: "chromadb.Collection") -> QueryFusionRet
     )
 
 
-# Local, CPU/MPS-friendly cross-encoder - no server or API dependency. Loaded
-# once at import time (same pattern as the spaCy `nlp` model above) rather than
-# per-request, since model loading dominates latency far more than a single
-# rerank call does.
-# reranker_max_length (None = the model's own 512 tokens) caps each (question, chunk) pair; the
-# cost grows with it, which matters on CPU.
 _reranker = CrossEncoder(settings.reranker_model, device=_resolve_device(settings.device),
                          max_length=settings.reranker_max_length)
 
@@ -642,9 +629,14 @@ def _node_to_source_hit(node_with_score: NodeWithScore) -> SourceHit:
 
 
 def _filter_reranked_nodes(nodes: list[NodeWithScore], query_bundle: QueryBundle) -> list[NodeWithScore]:
+
     after_distance = DistanceThresholdPostprocessor(
         max_distance=settings.max_retrieval_distance
     ).postprocess_nodes(nodes, query_bundle)
+    rescued = not after_distance and any(
+        (n.score or 0.0) >= settings.rerank_rescue_min_score for n in nodes)
+    if rescued:
+        after_distance = [n for n in nodes if (n.score or 0.0) >= settings.rerank_rescue_min_score]
     kept = CategoryFilterPostprocessor().postprocess_nodes(after_distance, query_bundle)
 
     categories = _detect_question_categories(query_bundle.query_str)
@@ -653,6 +645,9 @@ def _filter_reranked_nodes(nodes: list[NodeWithScore], query_bundle: QueryBundle
     lines = [f"distance threshold: chunks above {settings.max_retrieval_distance} are dropped "
              "(dist '-' = found by keyword only, always kept)",
              f"categories of the question: {categories or 'none (no category filter)'}"]
+    if rescued:
+        lines.append(f"no chunk within {settings.max_retrieval_distance}: the chunks with rerank score >= "
+                     f"{settings.rerank_rescue_min_score} are used instead")
     for i, n in enumerate(nodes, 1):
         distance = n.node.metadata.get(VECTOR_DISTANCE_METADATA_KEY)
         if id(n) in kept_ids:
@@ -663,7 +658,8 @@ def _filter_reranked_nodes(nodes: list[NodeWithScore], query_bundle: QueryBundle
             mark = "CAT"
         category = n.node.metadata.get("category", "general")
         lines.append(pipeline_log.chunk_line(
-            i, f"{pipeline_log.distance_text(n.node.metadata, VECTOR_DISTANCE_METADATA_KEY)} | category {category}",
+            i, f"{pipeline_log.distance_text(n.node.metadata, VECTOR_DISTANCE_METADATA_KEY)} | "
+               f"rerank {(n.score or 0.0):5.2f} | category {category}",
             n.node.metadata, n.node.get_content(), mark=mark))
     lines.append("KEPT = in the context for the model, DIST = dropped: too far, CAT = dropped: other category")
     pipeline_log.step(pipeline_log.FILTER,
@@ -675,10 +671,6 @@ def retrieve(
     collection: "chromadb.Collection", question: str, k: int | None = None
 ) -> tuple[list[SourceHit], list[str]]:
     k = k or settings.default_k
-    # the embedding, the reranking and the categories use the question in lower case, so that
-    # "How"/"how" or "Natural"/"natural" give the same sources; the keyword leg gets the question
-    # as typed, because spaCy only recognises names when they are capitalised (see
-    # _names_lost_in_lower_case)
     query_bundle = QueryBundle(query_str=question, custom_embedding_strs=[question.lower()])
     question = question.lower()
     retriever = _build_fusion_retriever(collection)
@@ -748,9 +740,6 @@ def answer_question(
 
     hits, categories_used = retrieve(collection, search_query or question, k)
 
-    # Multi-part message (see src/retrieval/multipart.py for the whole flow):
-    # stage 1 decomposition + stage 2 one retrieval pass per sub-question happen here,
-    # so the empty-context short circuit below still applies before any model call.
     preface, sub_questions = decompose_question(question)
     if is_multipart(sub_questions):
         general_hits = hits
@@ -779,8 +768,6 @@ def answer_question(
         )
 
     if sub_questions:
-        # Stages 3-5: one answer per sub-question, grounding validation, deterministic
-        # final assembly (see src/retrieval/multipart.py).
         prompts_sent: list[ChatPrompt] = []
 
         def chat(prompt: ChatPrompt) -> str:
@@ -799,9 +786,6 @@ def answer_question(
         pipeline_log.step(pipeline_log.ANSWER, f"ANSWER (multi-part, {len(sub_questions)} sub-question(s))",
                           ["final answer:", *answer.splitlines()])
     else:
-        # Same flow with a single question: Q -> retrieval -> context -> answer ->
-        # grounding validation (every sentence checked against the context; lists keep
-        # their lines). Nothing grounded left -> NOTHING_COVERED_TEXT instead of a guess.
         chat_prompt = build_prompt(question, hits)
         raw_answer = _chat(chat_prompt)
         if SUBQUESTION_NOT_ANSWERED in raw_answer:

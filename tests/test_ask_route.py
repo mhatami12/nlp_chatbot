@@ -229,6 +229,19 @@ def test_apply_with_the_programme_name_is_asked_as_the_general_question():
     assert without_programme_name("How can I apply ?") == "How can I apply ?"
 
 
+def test_every_way_of_asking_only_how_to_apply_is_the_same_question():
+    # 2026-12-07: the wordings got different chunks and answers; "how to apply" gave the most complete one
+    from src.retrieval.rewrite import HOW_TO_APPLY, as_the_apply_question
+    for query in ["How can I apply?", "how to apply", "how to apply.", "HOW TO APPLY", "how can i apply",
+                  "How do I apply?", "where can I apply"]:
+        assert as_the_apply_question(query) == HOW_TO_APPLY == "how to apply"
+    for query in ["How to apply for NLP?", "how to apply for nlp.", "HOW TO APPLY FOR NLP"]:
+        assert as_the_apply_question(without_programme_name(with_full_programme_name(query))) == HOW_TO_APPLY
+    # more than "how do I apply": unchanged
+    for query in ["How can I apply if my visa is late?", "What are the requirements?", "When can I apply?"]:
+        assert as_the_apply_question(query) == query
+
+
 def test_nlp_is_written_out_so_every_spelling_is_asked_the_same_way():
     for query in ["How to apply NLP?", "How to apply nlp?", "How to apply Natural Language Processing?"]:
         assert with_full_programme_name(query) == "How to apply Natural Language Processing?"
@@ -253,7 +266,7 @@ def test_apply_for_the_programme_gets_the_general_answer_and_the_programme_page(
          patch("src.api.routes.ask.answer_question", return_value=general) as mock_answer:
         body = client.post("/api/ask", json={"query": "How can I apply Natural language processing?"}).json()
 
-    assert mock_answer.call_args.args[1] == "How can I apply?"
+    assert mock_answer.call_args.args[1] == "how to apply"
     assert body["question"] == "How can I apply Natural language processing?"
     assert [s["url"] for s in body["cited_sources"]] == ["https://example.com/application",
                                                          settings.programme_page_url]
@@ -394,7 +407,7 @@ def test_apply_to_the_programme_is_still_asked_as_the_general_question():
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
          patch("src.api.routes.ask.answer_question", return_value=_fake_answer()) as mock_answer:
         client.post("/api/ask", json={"query": "How can I apply to the programme?"})
-    assert mock_answer.call_args.args[1] == "How can I apply?"
+    assert mock_answer.call_args.args[1] == "how to apply"
 
 
 def test_the_ects_rewrite_is_only_used_for_the_search_not_shown_to_the_model():
