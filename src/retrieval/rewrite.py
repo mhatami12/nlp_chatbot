@@ -28,12 +28,6 @@ def with_full_programme_name(query: str) -> str:
     return _NLP_ABBREVIATION.sub("Natural Language Processing", query)
 
 
-# "coordinator" in any spelling becomes the wording of the official page ("Programme
-# Co-ordinator"). 2026-11-24 "who is cordinator" got no answer: the typo correction only knows
-# words of the knowledge base, which spells it "Co-ordinator" (a hyphenated word it skips).
-# Vector distance to the study information page with the co-ordinator: "who is cordinator"
-# 0.619, "who is the programme co-ordinator" 0.461, "who is the natural language processing
-# programme co-ordinator" 0.296 (threshold 0.45) - so the programme name is added when missing.
 _COORDINATOR = re.compile(r"\b(?:(?:programme|program|study)\s+)?co+-?o?r+d+i+n+at[eo]r\b", re.IGNORECASE)
 _PROGRAMME_NAME = re.compile(r"\bNLP\b|natural\s+language\s+processing", re.IGNORECASE)
 
@@ -53,8 +47,6 @@ _GENERIC_PROGRAMME = re.compile(
 )
 # another programme named in the question: then "the programme" is that one
 _OTHER_PROGRAMME = re.compile(
-    # the other English-taught master's courses of Trier University (sections of the page
-    # .../range-of-courses-a-z/english-taught-masters-courses, 2026-11-30), and a few more
     r"\b(?:anglophone literatures?|applied statistics|business mathematics|human geography|data science|"
     r"economics|english linguistics|environmental sciences?|east asian governance|european and east asian|"
     r"geoinformatics|public policy|mathematics|sustainability management|digital humanities|"
@@ -73,9 +65,6 @@ def with_named_programme(query: str) -> str:
     return _GENERIC_PROGRAMME.sub(name, query, count=1)
 
 
-# The NLP sources count credits in LP (Leistungspunkte) or CP, the question usually in ECTS; the
-# keyword search for "ects" then found only pages of other programmes. "ECTS" is searched together
-# with "credit points (LP)".
 _ECTS = re.compile(r"\bECTS\b(?!\s+credit)", re.IGNORECASE)
 
 
@@ -83,11 +72,6 @@ def with_credit_point_terms(query: str) -> str:
     return _ECTS.sub("ECTS credit points (LP)", query, count=1)
 
 
-# "advisor" without a programme: the study advisor of the NLP programme. 2026-11-30 "Who is
-# advisor" got no name: every chunk was more than 0.62 away (the BAföG office, the president's
-# staff), and the study advisory page, found by the keyword only, was dropped by the distance
-# threshold; "Who is the study advisor of the NLP programme?" found it at 0.307. Not for the
-# thesis ("thesis advisor" is a supervisor) and not when a programme is named.
 _ADVISOR = re.compile(
     r"\b(?:(?:the|my|an?|your)\s+)?(?:(?:study|academic|programme|program|student|course)\s+)?"
     r"advis(?:or|er|ory)\b",
@@ -103,11 +87,6 @@ def with_study_advisor(query: str) -> str:
     return _ADVISOR.sub("the study advisor of the Natural Language Processing programme", query, count=1)
 
 
-# "language certificates / tests / requirements" without "English" or German: the programme is
-# English-taught, so the proof of English language proficiency is meant. 2026-11-30 "What
-# language certificates do you accept?" got the German courses of the language centre, the
-# UNIcert page and the DSH FAQ; the official "Proof of English language proficiency" page was
-# rank 7 and did not reach the context.
 _LANGUAGE_PROOF = re.compile(
     r"\blanguage\s+(?:certificates?|certifications?|tests?|exams?|proofs?|requirements?|skills?\s+proofs?)\b",
     re.IGNORECASE,
@@ -129,8 +108,6 @@ def without_programme_name(query: str) -> str:
     return re.sub(r"\s+([?.!,])", r"\1", _APPLY_FOR_PROGRAMME.sub(r"\1", query)).strip()
 
 
-# "how to apply", "How can I apply?", "how do I apply." ... - the whole question is only "how do I
-# apply" (after "for NLP" was left out by without_programme_name)
 _ONLY_HOW_TO_APPLY = re.compile(
     r"\s*(?:how\s+(?:can|do|should|could|would|may)\s+(?:i|we|one)|how\s+to|where\s+(?:can|do)\s+i)\s+apply"
     r"[\s?.!]*",
