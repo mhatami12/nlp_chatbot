@@ -275,11 +275,13 @@ KEPT   1. score   6.83 | /en/studies/application-admission/... | Application: ..
 | 7 PROMPT | the full prompt | - |
 | 8 ANSWER | the model's answer, the sentences the grounding check dropped, the final answer | - |
 
-A step is one log entry over several lines, so `grep <id>` shows only its first line. To read one
-request completely:
+Every line of a step starts with the request id, so one request can be read completely, also
+when the lines of many requests are mixed under load. The HTTP calls to ChromaDB and vLLM are not
+logged line by line (only failures):
 
 ```bash
-sed -n '/\[a3f9c2d1\] src.api.routes.ask: Received/,/\[a3f9c2d1\] src.api.routes.ask: Whole/p' logs/app_$(date +%F).log
+grep a3f9c2d1 logs/app_$(date +%F).log                       # one request, all steps (today)
+grep a3f9c2d1 var/logs/app_*.log                             # the same in Docker, any day
 docker compose logs -f --tail 0 chatbot                      # live, on the server
 ```
 
