@@ -251,21 +251,41 @@ more than `CHATBOT_RATE_LIMIT_PER_MINUTE` questions within a minute (or one IP a
 
 Every request gets a short id (or keeps a safe incoming `X-Request-ID`), which is written into
 every log line of that request and returned in the `X-Request-ID` response header. The same id is
-sent to the vLLM server. Each step also logs its time:
+sent to the vLLM server.
+
+Each question is logged step by step (`src/utils/pipeline_log.py`). Every step starts with a line
+of dashes and its number, says what its numbers mean, and lists one chunk per line:
 
 ```
-2026-11-09 10:12:03 [INFO] [a3f9c2d1] src.retrieval.retrieval: Reranked 15 candidate(s) in 1.20s
+----------------------------------------------------------------------------------------------------
+[5] RERANK (cross-encoder cross-encoder/ms-marco-MiniLM-L-6-v2) - 25 candidate(s), best 4 kept, 0.18s
+    question: 'how can i apply?'
+    score = how well the chunk answers the question, read together with it: higher = better (KEPT = goes to step 6)
+KEPT   1. score   6.83 | /en/studies/application-admission/... | Application: ...
+```
+
+| Step | What it shows | Number |
+|---|---|---|
+| 1 REWRITE | the question before and after the rewrite, for the model and for the search | - |
+| 2 VECTOR SEARCH | the 25 closest chunks (bge-m3) | cosine distance, lower = closer |
+| 3 KEYWORD SEARCH | the keywords and the chunks that contain them | number of keyword matches |
+| 4 FUSION | both lists together: the candidates for the reranker | 0.8 x vector + 0.2 x keyword |
+| 5 RERANK | all candidates in the cross-encoder's order, the best 4 kept | relevance, higher = better |
+| 6 FILTER | distance threshold and category: the chunks the model gets | KEPT / DIST / CAT |
+| 7 PROMPT | the full prompt | - |
+| 8 ANSWER | the model's answer, the sentences the grounding check dropped, the final answer | - |
+
+A step is one log entry over several lines, so `grep <id>` shows only its first line. To read one
+request completely:
+
+```bash
+sed -n '/\[a3f9c2d1\] src.api.routes.ask: Received/,/\[a3f9c2d1\] src.api.routes.ask: Whole/p' logs/app_$(date +%F).log
+docker compose logs -f --tail 0 chatbot                      # live, on the server
 ```
 
 Each day has its own file, `logs/app_<YYYY-MM-DD>.log` (`var/logs/` in Docker); files older than
 `log_backup_days` (60) are deleted. Hugging Face Hub requests made while the models load (their
 404s only mean an optional model file does not exist) are not logged.
-
-```bash
-grep a3f9c2d1 logs/app_$(date +%F).log                       # every line of one request (today)
-docker compose logs chatbot | grep a3f9c2d1                  # every line of one request
-docker compose logs --since 5m chatbot | grep "took\|Reranked"   # time of each step
-```
 
 ## Tests
 

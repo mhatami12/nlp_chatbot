@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass
 
 from src.api.schemas import SourceHit
+from src.utils import pipeline_log
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,7 @@ class ChatPrompt:
 
 def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
 
-    logger.info("Building prompt from %d hit(s)", len(hits))
+    logger.debug("Building prompt from %d hit(s)", len(hits))
     context = format_context(hits)
     system = (
         "You are an assistant for the University of Trier specifically. "
@@ -115,7 +116,8 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
         f"Context:\n{context}"
     )
     prompt = ChatPrompt(system=system, user=question)
-    logger.info("Full prompt sent to model:\n%s", prompt.as_text())
+    pipeline_log.step(pipeline_log.PROMPT, f"PROMPT sent to the model ({len(hits)} chunk(s) as context)",
+                      ["[SYSTEM]", *system.splitlines(), "", "[USER]", *question.splitlines()])
     return prompt
 
 

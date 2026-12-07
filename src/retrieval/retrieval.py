@@ -27,6 +27,7 @@ from src.retrieval.multipart import (
     merge_hits,
     retrieve_contexts,
 )
+from src.utils import pipeline_log
 from src.retrieval.postprocessors import (
     VECTOR_DISTANCE_METADATA_KEY,
     CategoryFilterPostprocessor,
@@ -497,16 +498,17 @@ class ChromaKeywordRetriever(BaseRetriever):
         super().__init__()
 
     def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
+        started = time.monotonic()
         keywords = _extract_keywords(query_bundle.query_str, collection=self._collection)
-        logger.info(f"Retrieving keywords: {keywords}")
         if not keywords:
+            pipeline_log.step(pipeline_log.KEYWORD_SEARCH, "KEYWORD SEARCH (words of the question in the chunk text)",
+                              [f"query: {query_bundle.query_str!r}", "no keywords found in the question - skipped"])
             return []
 
         where_document = ( {"$contains": keywords[0]}
             if len(keywords) == 1
             else {"$or": [{"$contains": kw} for kw in keywords]}
         )
-        logger.info(f"where document: {where_document}")
         try:
             result = self._collection.get(where_document=where_document,include=["documents", "metadatas"],)
         except Exception as exc:
@@ -525,11 +527,21 @@ class ChromaKeywordRetriever(BaseRetriever):
                 # keyword match, so don't return it as one.
                 continue
             node = TextNode(id_=doc_id, text=text, metadata=metadata or {})
-            logger.info(f"Retrieving node: {node}")
             scored_nodes.append(NodeWithScore(node=node, score=float(match_strength)))
         scored_nodes.sort(key=lambda n: n.score, reverse=True)
-        logger.info("score_node (keyword leg, %d node(s)):%s", len(scored_nodes), _format_scored_nodes(scored_nodes))
-        return scored_nodes[: self._similarity_top_k]
+        kept = scored_nodes[: self._similarity_top_k]
+        pipeline_log.step(
+            pipeline_log.KEYWORD_SEARCH,
+            f"KEYWORD SEARCH (words of the question in the chunk text) - {len(scored_nodes)} chunk(s) found, "
+            f"{time.monotonic() - started:.2f}s",
+            [f"query: {query_bundle.query_str!r}",
+             f"keywords: {keywords}",
+             f"score = how often the keywords occur in the chunk: higher = better "
+             f"(the best {len(kept)} go to step 4, the first {min(len(kept), pipeline_log.SHOWN_CHUNKS)} are shown)"]
+            + [pipeline_log.chunk_line(i, f"score {n.score:>3.0f}", n.node.metadata, n.node.get_content())
+               for i, n in enumerate(kept[:pipeline_log.SHOWN_CHUNKS], 1)],
+        )
+        return kept
 
 
 class VectorDistanceTaggingRetriever(BaseRetriever):
@@ -539,33 +551,27 @@ class VectorDistanceTaggingRetriever(BaseRetriever):
         super().__init__()
 
     def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
+        started = time.monotonic()
         nodes = self._inner.retrieve(query_bundle)
         for node in nodes:
             # ChromaVectorStore encodes similarity as exp(-distance); invert it
             # back to the real distance (see DistanceThresholdPostprocessor).
             if node.score is not None and node.score > 0:
                 node.node.metadata[VECTOR_DISTANCE_METADATA_KEY] = -math.log(node.score)
-        logger.info("score_node (vector leg, %d node(s)):%s", len(nodes), _format_scored_nodes(nodes))
+        query = (query_bundle.embedding_strs or [query_bundle.query_str])[0]
+        pipeline_log.step(
+            pipeline_log.VECTOR_SEARCH,
+            f"VECTOR SEARCH (bge-m3 embedding in ChromaDB) - {len(nodes)} closest chunk(s), "
+            f"{time.monotonic() - started:.2f}s",
+            [f"query: {query!r}",
+             f"distance = cosine distance between question and chunk: lower = closer "
+             f"(above {settings.max_retrieval_distance} is dropped in step 6; all {len(nodes)} go to step 4, "
+             f"the first {min(len(nodes), pipeline_log.SHOWN_CHUNKS)} are shown)"]
+            + [pipeline_log.chunk_line(i, pipeline_log.distance_text(n.node.metadata, VECTOR_DISTANCE_METADATA_KEY),
+                                       n.node.metadata, n.node.get_content())
+               for i, n in enumerate(nodes[:pipeline_log.SHOWN_CHUNKS], 1)],
+        )
         return nodes
-
-
-def _format_scored_nodes(nodes: list[NodeWithScore]) -> str:
-
-    lines = []
-    for n in nodes:
-        metadata = n.node.metadata or {}
-        distance = metadata.get(VECTOR_DISTANCE_METADATA_KEY)
-        score = "-" if n.score is None else f"{n.score:.3f}"
-        text = " ".join(n.node.get_content().split())
-        if len(text) > _LOG_TEXT_CHARS:
-            text = text[:_LOG_TEXT_CHARS] + "..."
-        lines.append(f"\n    score={score} distance={'-' if distance is None else f'{distance:.3f}'} "
-                     f"{metadata.get('url') or metadata.get('source', '')}"
-                     f"\n        {text}")
-    return "".join(lines)
-
-
-_LOG_TEXT_CHARS = 200   # chunk text shown per node in the score_node logs
 
 
 def _build_fusion_retriever(collection: "chromadb.Collection") -> QueryFusionRetriever:
@@ -602,8 +608,18 @@ def _rerank_nodes(question: str, nodes: list[NodeWithScore], top_n: int) -> list
     pairs = [(question, node.node.get_content()) for node in nodes]
     started = time.monotonic()
     scores = _reranker.predict(pairs, show_progress_bar=False)
-    logger.info("Reranked %d candidate(s) in %.2fs", len(pairs), time.monotonic() - started)
     reranked = sorted(zip(nodes, scores), key=lambda pair: pair[1], reverse=True)
+    pipeline_log.step(
+        pipeline_log.RERANK,
+        f"RERANK (cross-encoder {settings.reranker_model}) - {len(pairs)} candidate(s), best {top_n} kept, "
+        f"{time.monotonic() - started:.2f}s",
+        [f"question: {question!r}",
+         "score = how well the chunk answers the question, read together with it: higher = better "
+         "(KEPT = goes to step 6)"]
+        + [pipeline_log.chunk_line(i, f"score {float(score):>6.2f}", node.node.metadata, node.node.get_content(),
+                                   mark="KEPT" if i <= top_n else "")
+           for i, (node, score) in enumerate(reranked, 1)],
+    )
     return [
         NodeWithScore(node=node.node, score=float(score))
         for node, score in reranked[:top_n]
@@ -626,14 +642,33 @@ def _node_to_source_hit(node_with_score: NodeWithScore) -> SourceHit:
 
 
 def _filter_reranked_nodes(nodes: list[NodeWithScore], query_bundle: QueryBundle) -> list[NodeWithScore]:
-    # distance threshold first, category filter second: the category filter falls back to all
-    # nodes only when none matches, so filtering by category first could keep only matching but
-    # distant chunks and drop the one close chunk ("Is TOEFL accepted?" was filtered to
-    # "admission" and lost the English proficiency page at distance 0.415, 2026-11-22)
-    nodes = DistanceThresholdPostprocessor(
+    after_distance = DistanceThresholdPostprocessor(
         max_distance=settings.max_retrieval_distance
     ).postprocess_nodes(nodes, query_bundle)
-    return CategoryFilterPostprocessor().postprocess_nodes(nodes, query_bundle)
+    kept = CategoryFilterPostprocessor().postprocess_nodes(after_distance, query_bundle)
+
+    categories = _detect_question_categories(query_bundle.query_str)
+    kept_ids = {id(n) for n in kept}
+    near_ids = {id(n) for n in after_distance}
+    lines = [f"distance threshold: chunks above {settings.max_retrieval_distance} are dropped "
+             "(dist '-' = found by keyword only, always kept)",
+             f"categories of the question: {categories or 'none (no category filter)'}"]
+    for i, n in enumerate(nodes, 1):
+        distance = n.node.metadata.get(VECTOR_DISTANCE_METADATA_KEY)
+        if id(n) in kept_ids:
+            mark = "KEPT"
+        elif id(n) not in near_ids:
+            mark = "DIST"
+        else:
+            mark = "CAT"
+        category = n.node.metadata.get("category", "general")
+        lines.append(pipeline_log.chunk_line(
+            i, f"{pipeline_log.distance_text(n.node.metadata, VECTOR_DISTANCE_METADATA_KEY)} | category {category}",
+            n.node.metadata, n.node.get_content(), mark=mark))
+    lines.append("KEPT = in the context for the model, DIST = dropped: too far, CAT = dropped: other category")
+    pipeline_log.step(pipeline_log.FILTER,
+                      f"FILTER (distance threshold, then category) - {len(kept)} chunk(s) go to the model", lines)
+    return kept
 
 
 def retrieve(
@@ -650,18 +685,24 @@ def retrieve(
 
     started = time.monotonic()
     candidate_nodes = retriever.retrieve(query_bundle)
-    logger.info("Hybrid search (embedding + vector + keyword) took %.2fs", time.monotonic() - started)
+    pipeline_log.step(
+        pipeline_log.FUSION,
+        f"FUSION (vector + keyword results together) - {len(candidate_nodes)} candidate(s) for the reranker, "
+        f"steps 2-4 took {time.monotonic() - started:.2f}s",
+        ["score = 0.8 x vector score + 0.2 x keyword score, each scaled to 0-1 within its own search: "
+         "higher = better (a chunk found by both gets both parts)",
+         "dist '-' = found by the keyword search only"]
+        + [pipeline_log.chunk_line(
+               i, f"score {(n.score or 0):.3f} | {pipeline_log.distance_text(n.node.metadata, VECTOR_DISTANCE_METADATA_KEY)}",
+               n.node.metadata, n.node.get_content())
+           for i, n in enumerate(candidate_nodes, 1)],
+    )
     reranked_nodes = _rerank_nodes(question, candidate_nodes, top_n=k)
 
     categories_used = _detect_question_categories(question)
     nodes = _filter_reranked_nodes(reranked_nodes, query_bundle)
 
     hits = [_node_to_source_hit(n) for n in nodes]
-    logger.info(
-        "Retrieved %d hit(s) via LlamaIndex hybrid pipeline (reranked from %d candidate(s))",
-        len(hits),
-        len(candidate_nodes),
-    )
     return hits, categories_used
 
 
@@ -701,7 +742,7 @@ def answer_question(
 ) -> AnswerResult:
     # search_query: the question with search-only rewrites (src/retrieval/rewrite.py); the
     # prompt always gets `question`
-    logger.info("Answering question via LlamaIndex pipeline: %r", question)
+    logger.debug("Answering question via LlamaIndex pipeline: %r", question)
     if collection.count() == 0:
         raise EmptyCollectionError("Collection is empty and automatic ingestion did not populate it.")
 
@@ -727,11 +768,9 @@ def answer_question(
         sub_questions = []
 
     if not hits:
-        logger.info(
-            "No chunks passed the distance threshold (%.4f); declining to answer: %r",
-            settings.max_retrieval_distance,
-            question,
-        )
+        pipeline_log.step(pipeline_log.ANSWER, "ANSWER - the model was not asked",
+                          [f"no chunk passed step 6 (distance threshold {settings.max_retrieval_distance}): "
+                           "the default answer with the study advisor's contact is given"])
         return AnswerResult(
             answer=NO_RELEVANT_CONTEXT_ANSWER,
             prompt="[No chunk was relevant enough to pass the distance threshold; the LLM was not queried.]",
@@ -757,6 +796,8 @@ def answer_question(
         answer = _expand_semester_abbreviations(answer)
         answer = _strip_urls_from_text(answer)
         prompt_text = "\n\n".join(p.as_text() for p in prompts_sent)
+        pipeline_log.step(pipeline_log.ANSWER, f"ANSWER (multi-part, {len(sub_questions)} sub-question(s))",
+                          ["final answer:", *answer.splitlines()])
     else:
         # Same flow with a single question: Q -> retrieval -> context -> answer ->
         # grounding validation (every sentence checked against the context; lists keep
@@ -772,8 +813,10 @@ def answer_question(
             if SUBQUESTION_NOT_ANSWERED in raw_answer
             else grounded_lines(raw_answer, "\n".join(hit.text for hit in hits), dropped=dropped, question=question)
         )
-        logger.info("Grounding validation: %d sentence(s) dropped%s", len(dropped),
-                    "" if answer else " - nothing grounded left, answering NOTHING_COVERED_TEXT")
+        grounding = [f"grounding check: {len(dropped)} sentence(s) dropped (not supported by the context)"]
+        grounding += [f"  dropped: {d!r}" for d in dropped]
+        if not answer:
+            grounding.append("nothing grounded left: the 'not covered' answer is given")
         answer = answer or NOTHING_COVERED_TEXT
         answer = _strip_fabricated_amounts(hits, answer)
         answer = _strip_fabricated_ects_conversion(answer)
@@ -782,6 +825,9 @@ def answer_question(
         answer = _expand_semester_abbreviations(answer)
         answer = _strip_urls_from_text(answer)
         prompt_text = chat_prompt.as_text()
+        pipeline_log.step(pipeline_log.ANSWER, "ANSWER",
+                          ["model's answer:", *raw_answer.splitlines(), "", *grounding, "",
+                           "final answer:", *answer.splitlines()])
 
     return AnswerResult(
         answer=answer,

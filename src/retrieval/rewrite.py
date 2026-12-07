@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from src.retrieval.spelling import correct_typos
+from src.utils import pipeline_log
 
 if TYPE_CHECKING:
     import chromadb
@@ -147,13 +148,15 @@ def rewrite_query(query: str, collection: "chromadb.Collection") -> RewrittenQue
         with_full_programme_name(correct_typos(with_programme_coordinator(query), collection))))
     question = without_programme_name(corrected)
     programme_name_left_out = question != corrected
-    if programme_name_left_out:
-        logger.info("Programme name after 'apply' left out: %r -> %r", corrected, question)
     # step 5 only for the search: given "How many ECTS credit points (LP) ...", the model treated
     # ECTS as a unit missing from the sources ("The available sources do not include ECTS credit
     # points among the accepted units", 2026-11-30)
     retrieval = with_english_proficiency(with_credit_point_terms(question))
-    if retrieval != query:
-        logger.info("Search query rewritten: %r -> %r", query, retrieval)
+    pipeline_log.step(pipeline_log.REWRITE, "REWRITE (before the search)", [
+        f"before (as asked)        : {query!r}",
+        f"after, for the model     : {question!r}" + ("" if question != query else "   (unchanged)"),
+        f"after, for the search    : {retrieval!r}" + ("" if retrieval != query else "   (unchanged)"),
+    ] + (["programme name after 'apply' left out: the programme page is added as a link"]
+         if programme_name_left_out else []))
     return RewrittenQuery(original=query, question=question, retrieval=retrieval,
                           programme_name_left_out=programme_name_left_out)
