@@ -50,9 +50,26 @@ def applies_to(url: str) -> bool:
     return urlparse(url).netloc.endswith("uni-trier.de") and not url.lower().endswith(".pdf")
 
 
+# "Summer semester 2027 (Apr 1st 2027 - Sep 31st 2027)": the bracket is when the semester runs,
+# but the model gave its end as the application deadline ("ends on September 31st", 2026-11-23),
+# so it is labelled as the semester period
+_DATE_IN_PERIOD = r"[A-Za-zäöü]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?\.?,?\s+\d{4}|\d{1,2}\.\s?\d{1,2}\.\s?\d{4}"
+_SEMESTER_PERIOD = re.compile(
+    rf"(\b(?:winter|summer|sommer)\s*semester\s+\d{{4}}(?:\s*/\s*\d{{2,4}})?)\s*"
+    rf"\(\s*((?:{_DATE_IN_PERIOD})\s*[-–]\s*(?:{_DATE_IN_PERIOD}))\s*\)",
+    re.IGNORECASE,
+)
+
+
+def _label_semester_period(text: str) -> str:
+    # "(semester runs ...)" alone was still answered as the deadline ("ends on September 31st")
+    return _SEMESTER_PERIOD.sub(r"\1 (semester runs \2; this is not an application deadline)", text)
+
+
 def _clean(text: str) -> str:
     text = " ".join(text.split())
-    return _SPACE_AFTER_OPEN.sub(r"\1", _SPACE_BEFORE_PUNCT.sub(r"\1", text))
+    text = _SPACE_AFTER_OPEN.sub(r"\1", _SPACE_BEFORE_PUNCT.sub(r"\1", text))
+    return _label_semester_period(text)
 
 
 def _email(a: Tag) -> str:

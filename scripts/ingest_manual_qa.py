@@ -30,6 +30,11 @@ client/collection the rest of the app uses (respects CHATBOT_CHROMA_HOST/.env).
 Usage:
     python scripts/ingest_manual_qa.py            # dry run (default): report only, no writes
     python scripts/ingest_manual_qa.py --apply     # perform the upsert
+    python scripts/ingest_manual_qa.py --file eval_data/augmented/train_qa.yaml --apply
+                                                   # the augmented email Q&A (scripts/augment_email_qa.py)
+
+Paraphrases of one question (entries with variant_of) share a dedupe_key, so retrieval keeps only
+the best-matching one of them and the k slots are not filled with the same answer.
 """
 import argparse
 import sys
@@ -80,6 +85,10 @@ def build_chunk(entry: dict) -> tuple[str, str, dict]:
         "synthesized": True,
         "manual_qa": True,
     }
+    if entry.get("augmented"):
+        # all paraphrases of one decomposed question: one slot in the retrieval results
+        metadata["dedupe_key"] = f"manual-qa:{entry.get('variant_of') or entry_id}"
+        metadata["augmented"] = True
     return chunk_id, chunk_text, metadata
 
 
@@ -90,14 +99,16 @@ def main() -> None:
         action="store_true",
         help="Perform the upsert. Without this flag, the script only reports what it would do.",
     )
+    parser.add_argument("--file", type=Path, default=QA_FILE, help=f"Q&A YAML file (default: {QA_FILE})")
     args = parser.parse_args()
+    qa_file = args.file
 
-    entries = load_entries(QA_FILE)
-    print(f"Loaded {len(entries)} entr(y/ies) from {QA_FILE}")
+    entries = load_entries(qa_file)
+    print(f"Loaded {len(entries)} entr(y/ies) from {qa_file}")
 
     unknown_categories = sorted({e["category"] for e in entries} - VALID_CATEGORIES)
     if unknown_categories:
-        print(f"\nERROR: unrecognized category value(s) in {QA_FILE.name}: {unknown_categories}")
+        print(f"\nERROR: unrecognized category value(s) in {qa_file.name}: {unknown_categories}")
         print(f"Valid categories are: {sorted(VALID_CATEGORIES)}")
         sys.exit(1)
 

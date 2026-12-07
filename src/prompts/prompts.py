@@ -21,9 +21,40 @@ NOT_IN_ACCEPTED_LIST_RULE = (
 )
 
 
+# Sources start with a note in brackets from data_sources.yaml (src/ingestion/ingestion.py). The
+# current application dates page is general information for all programmes; the English-taught
+# master's page is the one for the NLP master's, and it takes precedence (2026-11-23).
+SPECIFIC_OVER_GENERAL_RULE = (
+    "Some sources start with a note in brackets saying what they are for. If a source marked as "
+    "general information for all study programmes and a source specific to the MSc Natural Language "
+    "Processing (or the English-taught master's programmes) give different facts, give the facts of "
+    "the specific source.\n"
+)
+
+
 def _chunk_order(chunk_id: str) -> list:
     """Sort key for chunk ids of one page: '..._s1_002' < '..._s1_010', '..._chunk2' < '..._chunk10'."""
     return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", chunk_id)]
+
+
+def _without_general_dates(groups: dict[str, list[SourceHit]]) -> dict[str, list[SourceHit]]:
+    """A page specific to the programme takes precedence over a general one (scope: general in
+    data_sources.yaml): when both give date ranges, the model does not see the general page. With
+    both in the context the 7B model still took the general dates ("Sep 15th for EU nationals",
+    2026-11-23) although the general page was marked as such. The conflict check
+    (src/retrieval/conflicts.py) still sees all hits and links both pages."""
+    from src.retrieval.conflicts import has_period
+
+    def dated(group: list[SourceHit]) -> bool:
+        return any(has_period(h.text) for h in group)
+
+    general = [key for key, group in groups.items() if all(h.scope == "general" for h in group) and dated(group)]
+    specific = [key for key, group in groups.items() if key not in general and dated(group)
+                and not all(h.scope == "general" for h in group)]
+    if not general or not specific:
+        return groups
+    logger.info("Leaving the general page(s) %s out of the context: %s gives the specific dates", general, specific)
+    return {key: group for key, group in groups.items() if key not in general}
 
 
 def format_context(hits: list[SourceHit]) -> str:
@@ -31,12 +62,26 @@ def format_context(hits: list[SourceHit]) -> str:
     groups: dict[str, list[SourceHit]] = {}
     for hit in hits:
         groups.setdefault(hit.url or hit.source or hit.chunk_id or hit.text[:50], []).append(hit)
+    groups = _without_general_dates(groups)
     blocks = []
     for n, group in enumerate(groups.values(), 1):
         if all(h.chunk_id for h in group):
             group = sorted(group, key=lambda h: _chunk_order(h.chunk_id))
-        blocks.append(f"[Source {n}]\n" + _join_page_chunks([h.text for h in group]))
+        # the page's note from data_sources.yaml ("General information for all study programmes")
+        note = next((h.note for h in group if h.note), "")
+        text = _unflatten_arrow_list(_join_page_chunks([h.text for h in group]))
+        blocks.append(f"[Source {n}]\n" + (f"[{note}]\n" if note else "") + text)
     return "\n\n".join(blocks)
+
+
+_ARROW_ITEM = re.compile(r"\s+->\s+")
+
+
+def _unflatten_arrow_list(text: str) -> str:
+    # e-mail replies wrote lists inline as "subjects: -> a -> b with: ... -> c" (53 augmented chunks);
+    # the model then merged the items and dropped their conditions ("with at least 20 Credits ...",
+    # load test id 2, 2026-11-30). One item per line, as on the official page.
+    return _ARROW_ITEM.sub("\n- ", text)
 
 
 def _join_page_chunks(texts: list[str]) -> str:
@@ -88,7 +133,7 @@ def build_prompt(question: str, hits: list[SourceHit]) -> ChatPrompt:
         "source — do not silently ignore relevant details just because they come from a different source. "
         "Keep each source's facts clearly attributed to its own scenario rather than blending different "
         "scenarios into one rule. Do not mention the source numbers in your answer.\n"
-        + NOT_IN_ACCEPTED_LIST_RULE +
+        + NOT_IN_ACCEPTED_LIST_RULE + SPECIFIC_OVER_GENERAL_RULE +
         "If the context does not contain the answer to the question at all, reply with exactly: "
         f"{SUBQUESTION_NOT_ANSWERED}\n"
         "If it contains only part of the answer, give that part and say explicitly what the context does not cover; do not guess.\n"
@@ -148,7 +193,7 @@ def build_subquestion_prompt(sub_question: str, hits: list[SourceHit], part: str
         "one group of them (for example a requirement for all applicants when the question asks about "
         "applicants from one country): give that rule, then add one sentence of the form 'The available "
         "sources do not mention <the specific case in the question>.'\n"
-        + NOT_IN_ACCEPTED_LIST_RULE +
+        + NOT_IN_ACCEPTED_LIST_RULE + SPECIFIC_OVER_GENERAL_RULE +
         f"If the context does not answer the question, reply with exactly: {SUBQUESTION_NOT_ANSWERED}\n"
         "Otherwise reply with at most three sentences: first the direct answer, then at most two "
         "short explanations - if the context names a person or office to contact, include it. "

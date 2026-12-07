@@ -152,7 +152,8 @@ _NOT_COVERED_STATEMENT = re.compile(
 _WORD = re.compile(r"[A-Za-zÄÖÜäöüß]{4,}")
 # sentence end, but not after a title or abbreviation ("contact Prof. Dr. Achim Rettinger")
 _NO_SPLIT_AFTER = ("Prof.", "Dr.", "Mr.", "Ms.", "Mrs.", "e.g.", "i.e.", "No.", "Nr.", "St.", "ca.",
-                   "vs.", "etc.", "approx.", "cf.", "incl.", "M.Sc.", "B.Sc.", "M.A.", "B.A.", "z.B.")
+                   "vs.", "etc.", "approx.", "cf.", "incl.", "M.Sc.", "B.Sc.", "M.A.", "B.A.", "z.B.",
+                   "phil.", "rer.", "nat.", "habil.", "Dipl.")   # "Dr. phil. Simon Werner"
 _SENTENCE_BOUNDARY = re.compile(
     "".join(f"(?<!{re.escape(a)})" for a in _NO_SPLIT_AFTER) + r"(?<=[.!?])\s+(?=[A-Z\"'(])"
 )
@@ -242,6 +243,43 @@ def best_source_url(answer: str, hits: list[SourceHit]) -> str:
 # at most this many links under one answer
 MAX_SOURCE_LINKS = 3
 
+# A sentence that sends the user somewhere: "please visit the website for applicants who completed
+# their Bachelor in India" (2026-12-01). The URL is cut from the answer text (links are shown as
+# chips), and that page was not a retrieved source, so the user got no link at all.
+_POINTS_TO_A_LINK = re.compile(
+    r"\b(?:website|web ?page|page|link|visit|check out|take a look|see|consult|checklist|portal|form)\b",
+    re.IGNORECASE)
+_ANCHOR_CHARS_BEFORE, _ANCHOR_CHARS_AFTER = 120, 60
+_MIN_ANCHOR_OVERLAP = 3
+
+
+def referenced_links(answer: str, hits: list[SourceHit]) -> list[str]:
+    """Links written in the sources that an answer sentence points to: the words around the link
+    in the source (its anchor) stand in that sentence - at least 3 of them and half of the anchor."""
+    anchors: list[tuple[str, set[str]]] = []
+    for hit in hits:
+        text = hit.text or ""
+        for m in _URL_IN_TEXT.finditer(text):
+            url = m.group(0).rstrip(".,;:)")
+            before = text[max(0, m.start() - _ANCHOR_CHARS_BEFORE):m.start()].split("\n")[-1]
+            after = text[m.end():m.end() + _ANCHOR_CHARS_AFTER].split("\n")[0]
+            words = set(content_words(before)[-8:] + content_words(after)[:5])
+            if url.startswith("http") and words:
+                anchors.append((url, words))
+    links: list[str] = []
+    for sentence in answer_sentences(answer):
+        if not _POINTS_TO_A_LINK.search(sentence) or _URL_IN_TEXT.search(sentence):
+            continue
+        said = set(content_words(sentence))
+        best, best_overlap = "", 0
+        for url, words in anchors:
+            overlap = len(words & said)
+            if overlap >= _MIN_ANCHOR_OVERLAP and overlap * 2 >= len(words) and overlap > best_overlap:
+                best, best_overlap = url, overlap
+        if best and best not in links:
+            links.append(best)
+    return links
+
 
 def answer_sentences(answer: str) -> list[str]:
     """The sentences of an answer, line by line, without list markers."""
@@ -276,10 +314,34 @@ def support_ratio(sentence: str, support: str) -> float:
     return sum(1 for w in words if w in support_words) / len(words)
 
 
+_MONTHS = ("january", "february", "march", "april", "june", "july", "august", "september", "october",
+           "november", "december")
+
+
+def _fact_in(fact: str, low_support: str) -> bool:
+    fact = fact.lower()
+    if fact in low_support:
+        return True
+    # a month written out in the answer, abbreviated in the source: "July" for "May 1st - Jul 15th"
+    # (2026-11-23 the correct application deadline was dropped for it); "Sept" counts too
+    if fact in _MONTHS:
+        return bool(re.search(rf"\b{fact[:3]}(?:t)?(?:\.|\b)", low_support))
+    # an ordinal written out, the source numbering the semester: "third semester" for the study
+    # plan's "3. Semester (Wi)" (h18, 2026-11-30). Only next to "semester", not any "3" anywhere.
+    if fact in _ORDINALS:
+        n = _ORDINALS.index(fact) + 1
+        return bool(re.search(rf"(?<!\d){n}(?:\.|st|nd|rd|th)?\s*(?:semester|sem\b)|\bsem(?:ester)?\.?:?\s*{n}(?!\d)",
+                              low_support))
+    return False
+
+
+_ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
+
+
 def unsupported_facts(sentence: str, support: str) -> list[str]:
     low = support.lower()
     facts = (f.rstrip(".,/:-") for f in _FACT_TOKEN.findall(sentence))
-    return [f for f in facts if f and f.lower() not in low]
+    return [f for f in facts if f and not _fact_in(f, low)]
 
 
 # (d) a sentence that starts with "Yes" / "No" when the context never answers with "Yes" / "No".
@@ -288,11 +350,274 @@ def unsupported_facts(sentence: str, support: str) -> list[str]:
 # to contact / which modules count; the yes/no verdict was the model's own (every word of the
 # sentence is in the context's question line, so rule b could not catch it).
 _YES_NO_START = re.compile(r"^(Yes|No)\b")
+_MIN_YES_CLAIM_WORDS = 3
+_QUESTION_LINE = re.compile(r"^\s*Q:")
+
+
+def _yes_claim_in_one_line(sentence: str, support: str) -> bool:
+    # "Yes, <claim>." is kept when every content word of the claim stands together in one line of
+    # the context, e.g. "Yes, Natural Language Processing is taught in English." against the heading
+    # "English taught Master's courses - Natural Language Processing" (dropped 2026-11-30). Words
+    # scattered over the context (the 2026-10-12 cases) still drop it; "No" stays strict, because a
+    # denial the context never states is easy to invent.
+    # Only statements count: a question line ("Q: ..." of an FAQ, an augmented chunk's question
+    # "Can I work part-time while studying?") holds the claim's words without asserting it.
+    claim_text = _THIS_UNIVERSITY.sub("", _YES_NO_START.sub("", sentence))
+    claim = set(content_words(claim_text))
+    if len(claim) < _MIN_YES_CLAIM_WORDS:
+        return False
+    # content words have 4+ letters, so a test's acronym would not count: "Yes, TOEFL ITP is accepted"
+    # passed on the TOEFL line, which never says ITP (2026-11-30). Acronyms must stand there too.
+    acronyms = {a.lower() for a in _ACRONYM.findall(claim_text)}
+    claim_negated = bool(_NEGATION.search(claim_text))
+    return any(claim <= set(content_words(statement))
+               and acronyms <= {a.lower() for a in _ACRONYM.findall(statement)}
+               for statement in _statements(support, claim_negated))
+
+
+_ACRONYM = re.compile(r"\b[A-Z][A-Z0-9]{1,4}\b")
+# "Yes, IELTS is accepted as proof ... for the University of Trier." - the chatbot is only about
+# Trier University, so naming it adds no claim (the source line never repeats it)
+_THIS_UNIVERSITY = re.compile(r"\s*\b(?:at|for|of|by|in)\s+(?:the\s+)?(?:University of Trier|Trier University)\b",
+                              re.IGNORECASE)
+
+
+_NEGATION = re.compile(r"\b(?:not|no|never|n't|cannot|except|excluding|excluded|neither|nor)\b|n't\b",
+                       re.IGNORECASE)
+
+
+def _statements(support: str, claim_negated: bool) -> list[str]:
+    # every statement line, and every list item read together with its lead-in: "Yes, TOEFL is
+    # accepted as proof of English language proficiency." stands in no single line, but in
+    # "The following tests are accepted as proof of English proficiency ...:" + "- TOEFL (Code 9208):
+    # at least 80 points ..." (2026-11-30). A lead-in with a negation the claim lacks ("The following
+    # are not accepted:") does not carry over.
+    statements = []
+    lead_in, parent = "", ""     # the list's lead-in; the item a nested ("  - ...") list hangs from
+    for line in support.splitlines():
+        if _QUESTION_LINE.match(line) or line.rstrip().endswith("?"):
+            lead_in = parent = ""
+            continue
+        statements.append(line)
+        if not _LIST_MARKER.match(line):
+            lead_in, parent = (line if line.rstrip().endswith(":") else ""), ""
+            continue
+        nested = line[:1].isspace()
+        context = f"{lead_in} {parent}" if nested else lead_in
+        if context.strip() and (claim_negated or not _NEGATION.search(context)):
+            statements.append(f"{context.strip()} {line.strip()}")
+        if not nested:
+            parent = line.strip() if line.rstrip().endswith(":") else ""
+    return statements
+
+
+# "Yes, it is possible to complete the degree in English." against the programme page's
+# "Language of instruction: English" (2026-12-07): the claim says only that the whole programme is
+# done in that language, which that line states, but "possible" / "complete" stand in no line.
+# Only such claims: any other content word ("thesis", "exams", "courses") or a negation still needs
+# the one-line rule above.
+_IN_LANGUAGE = re.compile(r"\bin\s+(English|German)\b", re.IGNORECASE)
+_WHOLE_PROGRAMME_WORDS = set(content_words(
+    "possible possibility complete completing completed study studying studied take taking finish "
+    "finishing entire entirely whole fully completely only degree degrees programme programmes program "
+    "programs master masters taught teach offered available natural language processing"))
+
+
+def _language_of_instruction_claim(claim_text: str, support: str) -> bool:
+    m = _IN_LANGUAGE.search(claim_text)
+    if not m or _NEGATION.search(claim_text):
+        return False
+    language = m.group(1).lower()
+    rest = _IN_LANGUAGE.sub(" ", claim_text)
+    if _ACRONYM.findall(rest.replace("NLP", "")) or not set(content_words(rest)) <= _WHOLE_PROGRAMME_WORDS:
+        return False
+    # about this programme, not another one on the same page ("English taught Master's courses -
+    # International Economics ..."): the heading line names it, or the fact box's page title just before
+    for line in support.splitlines():
+        if re.search(rf"\b{language}[\s-]taught\b", line, re.IGNORECASE) and _NAMES_PROGRAMME.search(line):
+            return True
+    return any(_NAMES_PROGRAMME.search(support[max(0, f.start() - 600):f.start()])
+               for f in re.finditer(rf"language\s+of\s+instruction\s*:?\s*{language}\b", support, re.IGNORECASE))
 
 
 def unsupported_yes_no(sentence: str, support: str) -> bool:
     m = _YES_NO_START.match(sentence)
-    return bool(m) and not re.search(rf"\b{m.group(1)}[.,!]", support)
+    if not m or re.search(rf"\b{m.group(1)}[.,!]", support):
+        return False
+    if m.group(1) == "Yes" and _language_of_instruction_claim(
+            _THIS_UNIVERSITY.sub("", _YES_NO_START.sub("", sentence)), support):
+        return False
+    return not (m.group(1) == "Yes" and _yes_claim_in_one_line(sentence, support))
+
+
+# (e) advice ("you should include any relevant coursework ...", "consider taking courses or obtaining
+# certifications") needs far more support than a fact: its few context words ("application",
+# "computer science") pass MIN_SUPPORT although the context never gives that advice (load test id 2,
+# 2026-11-30). Advice the context gives ("you should consult the checklist") is mostly copied
+# and scores 0.9-1.0.
+ADVICE_MIN_SUPPORT = 0.8
+_ADVICE = re.compile(
+    r"\b(?:you should|you may want to|you might want to|you could|we recommend|i recommend"
+    r"|it is (?:advisable|recommended)|consider (?:taking|obtaining|applying|gaining|improving)"
+    r"|make sure|ensure that)\b",
+    re.IGNORECASE,
+)
+# (f) a verdict on the user's own eligibility ("Given your background in Chinese Literature, you are
+# not eligible to apply"): the sources list requirements, they never judge one applicant - the
+# programme page says the examination board decides on eligibility.
+_PERSONAL_VERDICT = re.compile(
+    r"\byou (?:are|would be|will be|may be|might be) (?:not |also )?(?:eligible|ineligible|qualified)"
+    r"|\byou (?:do not|don't|would not|wouldn't|will not|won't)? ?(?:qualify|meet the (?:admission |entry )?requirements)\b",
+    re.IGNORECASE,
+)
+
+
+_CONDITION_BEFORE = re.compile(r"\b(?:if|whether|once|unless|as long as|provided)\b[^,.;]*$", re.IGNORECASE)
+
+
+def personal_verdict(sentence: str) -> bool:
+    # "If you meet the requirements, you can apply" is a condition, not a verdict
+    return any(not _CONDITION_BEFORE.search(sentence[:m.start()]) for m in _PERSONAL_VERDICT.finditer(sentence))
+
+
+_NOT_AMONG = re.compile(r"\bdo(?:es)? not (?:include|list|mention) (?:the |a |an )?(.+?) among the\b", re.IGNORECASE)
+
+
+def listed_item_line(sentence: str, support: str) -> str:
+    """For 'The available sources do not include TOEFL among the accepted tests.' while the context
+    lists '- TOEFL (Code 9208): ...' (2026-11-30, "toefl ok?"): that list line - the item IS among
+    them. "" otherwise."""
+    m = _NOT_AMONG.search(sentence)
+    if not m:
+        return ""
+    item = m.group(1)
+    words, acronyms = set(content_words(item)), {a.lower() for a in _ACRONYM.findall(item)}
+    if not words and not acronyms:
+        return ""
+    for line in support.splitlines():
+        if _LIST_MARKER.match(line):
+            head = re.split(r"[:(]", line, maxsplit=1)[0]      # the item's name, not its details
+            if words <= set(content_words(head)) and acronyms <= {a.lower() for a in _ACRONYM.findall(head)}:
+                return _LIST_MARKER.sub("", line).strip()
+    return ""
+
+
+def false_not_among(sentence: str, support: str) -> bool:
+    return bool(listed_item_line(sentence, support))
+
+
+def corrected_not_among(sentence: str, support: str) -> str:
+    """The false 'not among' sentence turned around, with the source's own list line:
+    'TOEFL is listed among the accepted tests: TOEFL (Code 9208): at least 80 points ...'"""
+    line = listed_item_line(sentence, support)
+    m = _NOT_AMONG.search(sentence)
+    if not line or not m:
+        return ""
+    among = sentence[m.end():].strip().rstrip(".")
+    return f"{m.group(1)} is listed among the {among}: {line.rstrip('.')}."
+
+
+# --- list items for other applicant groups ---------------------------------------------------------
+# The ETM checklist has items for some applicants only: "APS Certificate for applicants from China,
+# Vietnam and India", "Applicants from Pakistan: ... HEC stamp", "Applicants to Master of Data Science
+# and Applied Statistics: Motivation letter". A student from India asking about NLP got all of them
+# (2026-12-01).
+_FOR_APPLICANTS_FROM = re.compile(r"\bapplicants?\s+from\s+([^:.;(]+)", re.IGNORECASE)
+_FOR_APPLICANTS_TO = re.compile(r"\bapplicants?\s+(?:to|for)\s+(?:the\s+)?((?:master|m\.?\s?sc|m\.?\s?a\b)[^:.;(]*)",
+                                re.IGNORECASE)
+_USER_FROM = re.compile(r"\bfrom\s+([A-Za-z]{3,})", re.IGNORECASE)
+_NATIONALITY = re.compile(r"\b(?:i\s+am|i'm|im)\s+(?:an?\s+)?([A-Za-z]{4,})\b", re.IGNORECASE)
+_NOT_A_PLACE = {"the", "a", "an", "my", "our", "university", "college", "school", "home", "abroad", "germany",
+                "student", "applicant", "international", "here", "there", "bachelor", "master"}
+_PROGRAMME_NLP = re.compile(r"natural language processing|\bnlp\b", re.IGNORECASE)
+
+
+def _place_keys(words: list[str]) -> set[str]:
+    # "India" / "Indian", "China" / "Chinese", "Pakistan" / "Pakistani": the first 4 letters
+    return {w.lower()[:4] for w in words if w.lower() not in _NOT_A_PLACE}
+
+
+def _user_places(question: str) -> set[str]:
+    return _place_keys(_USER_FROM.findall(question) + _NATIONALITY.findall(question))
+
+
+def without_other_groups(answer: str, question: str) -> str:
+    """List items addressed to applicants from other countries (only when the user said where they
+    are from) or to another programme go; one-space nested items get the usual two spaces."""
+    places = _user_places(question)
+    question_words = set(content_words(question))
+    lines = []
+    for line in answer.splitlines():
+        if _LIST_MARKER.match(line):
+            line = re.sub(r"^( +)(?=[-*•] )", lambda m: " " * (len(m.group(1)) + len(m.group(1)) % 2), line)
+            frm = _FOR_APPLICANTS_FROM.search(line)
+            if frm and places:
+                item_places = _place_keys(re.findall(r"\b[A-Z][a-z]{2,}\b", frm.group(1)))
+                if item_places and not item_places & places:
+                    logger.info("Dropping list item for applicants from elsewhere: %r", line.strip())
+                    continue
+            to = _FOR_APPLICANTS_TO.search(line)
+            if to and not _PROGRAMME_NLP.search(to.group(1)) \
+                    and not set(content_words(to.group(1))) - {"master"} <= question_words:
+                logger.info("Dropping list item for applicants to another programme: %r", line.strip())
+                continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _source_lists(text: str) -> list[tuple[str, list[str]]]:
+    """(lead-in, item lines) of every list in a source text: a line ending with ':' followed by
+    list lines (nested items included, as they are)."""
+    lists, lead_in, items = [], "", []
+    for line in text.splitlines():
+        if _LIST_MARKER.match(line) and lead_in:
+            items.append(line.rstrip())
+            continue
+        if lead_in and items:
+            lists.append((lead_in, items))
+        lead_in, items = (line.strip() if line.rstrip().endswith(":") and not _LIST_MARKER.match(line) else ""), []
+    if lead_in and items:
+        lists.append((lead_in, items))
+    return lists
+
+
+def with_accepted_list(answer: str, source_texts: list[str]) -> str:
+    """'The available sources do not include Duolingo among the accepted tests.' and nothing else
+    (2026-11-30: the model ignored the prompt's "then name every accepted item"): the accepted
+    items are added, copied from the source list whose lead-in matches 'accepted tests' best."""
+    m = _NOT_AMONG.search(answer)
+    if not m or any(_LIST_MARKER.match(line) for line in answer.splitlines()):
+        return answer
+    # word prefixes: _stem gives "degre" for "degrees" but "degree" for "degree"
+    def prefixes(text: str) -> set[str]:
+        return {w[:5] for w in content_words(text)}
+    wanted = prefixes(answer[m.end():].split(".")[0]) - {"accep"}
+    # one list can be split over chunks of a page, each repeating the lead-in (the English page: TOEFL
+    # in one chunk, IELTS / UNIcert / CAE in the next) - same lead-in, items merged
+    merged: dict[str, list[str]] = {}
+    for text in source_texts:
+        for lead_in, items in _source_lists(text):
+            known = merged.setdefault(lead_in, [])
+            known.extend(item for item in items if item not in known)
+    best, best_overlap = None, 0
+    for lead_in, items in merged.items():
+        overlap = len(wanted & prefixes(lead_in))
+        if overlap > best_overlap:
+            best, best_overlap = (lead_in, items), overlap
+    if best is None:
+        return answer
+    lead_in, items = best
+    # the lead-in's last sentence introduces the list ("The following tests are accepted as ...:")
+    intro = _SENTENCE_BOUNDARY.split(lead_in)
+    intro = " ".join(s for s in intro if _ACCEPT_WORD.search(s) or s is intro[-1])
+    return answer.rstrip() + "\n\n" + intro + "\n" + "\n".join(items)
+
+
+_ACCEPT_WORD = re.compile(r"\baccept", re.IGNORECASE)
+
+
+def required_support(sentence: str) -> float:
+    return ADVICE_MIN_SUPPORT if _ADVICE.search(sentence) else MIN_SUPPORT
 
 
 def grounded_text(text: str, support: str, max_sentences: int = 3, dropped: list[str] | None = None) -> str:
@@ -312,9 +637,17 @@ def grounded_text(text: str, support: str, max_sentences: int = 3, dropped: list
         if not facts and _NOT_COVERED_STATEMENT.search(sentence):
             ratio = 1.0     # "the sources do not specify the amount" adds no fact - keep it
         yes_no = unsupported_yes_no(sentence, support)
-        if facts or ratio < MIN_SUPPORT or yes_no:
-            logger.info("Dropping ungrounded sentence (facts not in context: %s, support %.2f%s): %r",
-                        facts, ratio, ", yes/no not in context" if yes_no else "", sentence)
+        correction = corrected_not_among(sentence, support)
+        if correction:
+            # not added to `dropped`: the sentence is replaced, not removed (grounded_lines reads a
+            # dropped last sentence as a dropped list lead-in)
+            logger.info("Turning a false 'not among' around, the item is listed: %r -> %r", sentence, correction)
+            sentence = correction
+        verdict = personal_verdict(sentence)
+        if facts or ratio < required_support(sentence) or yes_no or verdict:
+            logger.info("Dropping ungrounded sentence (facts not in context: %s, support %.2f%s%s): %r",
+                        facts, ratio, ", yes/no not in context" if yes_no else "",
+                        ", verdict on the user's eligibility" if verdict else "", sentence)
             dropped.append(sentence)
             continue
         kept.append(sentence)
@@ -345,6 +678,7 @@ def grounded_lines(text: str, support: str, dropped: list[str] | None = None, qu
     dropped = dropped if dropped is not None else []
     out = []
     lead_in_dropped = False
+    advice_lead_in = False
     for line in text.splitlines():
         if not line.strip():
             if out and out[-1] != "":
@@ -355,8 +689,21 @@ def grounded_lines(text: str, support: str, dropped: list[str] | None = None, qu
             logger.info("Dropping list item whose lead-in sentence was dropped: %r", line.strip())
             dropped.append(line[len(marker):].strip())
             continue
+        item = line[len(marker):]
+        if marker and advice_lead_in and support_ratio(item, support) < ADVICE_MIN_SUPPORT \
+                and not _verified_details(item, support):
+            # items of advice ("You should include the following in your application:") are advice
+            # too: "- Your Bachelor's degree in Chinese Literature" repeats the user's own details
+            # (load test id 2); steps copied from the context ("you should follow these steps:") pass
+            logger.info("Dropping advice list item without strong support: %r", line.strip())
+            dropped.append(item.strip())
+            continue
+        if marker and _verified_details(item, support) and len(content_words(_EMAIL_OR_URL.sub("", item))) <= 3:
+            # "- Phone: +49 651 201-2265": a short label and details that are all in the context
+            out.append(line.rstrip())
+            continue
         line_dropped: list[str] = []
-        kept = grounded_text(line[len(marker):], support, max_sentences=50, dropped=line_dropped)
+        kept = grounded_text(item, support, max_sentences=50, dropped=line_dropped)
         if (not marker and question and line_dropped
                 and " ".join(line.split()).endswith(line_dropped[-1])
                 and _restates_question(line_dropped[-1], support, question)):
@@ -367,9 +714,38 @@ def grounded_lines(text: str, support: str, dropped: list[str] | None = None, qu
         if not marker:
             # the line's LAST sentence is the one that introduces a list below it
             lead_in_dropped = bool(line_dropped) and " ".join(line.split()).endswith(line_dropped[-1])
+            advice_lead_in = bool(kept) and kept.rstrip().endswith(":") and bool(_ADVICE.search(
+                _SENTENCE_BOUNDARY.split(kept)[-1]))
         if kept:
             out.append(marker + kept)
-    return "\n".join(out).strip()
+    return "\n".join(_without_empty_lead_ins(out)).strip()
+
+
+_EMAIL_OR_URL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|https?://\S+")
+
+
+def _verified_details(item: str, support: str) -> bool:
+    # "- Phone: +49 651 201-2265" / "- Email: werners@uni-trier.de" under "you can contact him via the
+    # following:" - the label words are not in the context ("Tel.", "E-Mail"), the details are
+    # (2026-11-30, chat follow-up "how can I contact him?")
+    details = [d.rstrip(".,;)") for d in _EMAIL_OR_URL.findall(item)] + _FACT_TOKEN.findall(item)
+    low = support.lower()
+    return bool(details) and not unsupported_facts(item, support) and all(
+        d.lower() in low for d in _EMAIL_OR_URL.findall(item) for d in [d.rstrip(".,;)")])
+
+
+def _without_empty_lead_ins(lines: list[str]) -> list[str]:
+    # a lead-in ("... the following:") whose list items were all dropped introduces nothing; its
+    # last sentence goes, the rest of its line stays
+    out = []
+    for i, line in enumerate(lines):
+        following = next((x for x in lines[i + 1:] if x.strip()), "")
+        if line.rstrip().endswith(":") and not _LIST_MARKER.match(line) and not _LIST_MARKER.match(following):
+            line = " ".join(_SENTENCE_BOUNDARY.split(line)[:-1]).strip()
+            if not line:
+                continue
+        out.append(line)
+    return out
 
 
 # --- assembling the multi-part answer ------------------------------------------------------
@@ -436,17 +812,57 @@ def focus_hits(question: str, hits: list[SourceHit]) -> list[SourceHit]:
     return focused or hits
 
 
+# "Is it possible to complete the degree in English?" as one item of an email that names the
+# programme elsewhere ("your Masters of NLP"): searched alone, "the degree" matched the remote-study
+# Q&A, an English-Literature student's entry and the IEEP section, and the item came back "No"
+# (2026-12-07). The search for such an item names the programme; the question shown to the model
+# and to the user is unchanged. Not "the master's thesis" / "the degree certificate".
+PROGRAMME_NAME = "Natural Language Processing"
+_NAMES_PROGRAMME = re.compile(r"natural\s+language\s+processing|\bnlp\b", re.IGNORECASE)
+_VAGUE_PROGRAMME = re.compile(
+    r"\b(?P<det>the|this|your)\s+(?P<noun>degree|programme|program|master(?:'s|’s|s)?)(?![\w'’])"
+    # the programme itself ("the degree in English", "the programme?"), not a word describing the next
+    # noun ("the programme structure" kept its study-plan answer, "the master's thesis", "the degree certificate")
+    r"(?=\s*[?.!,;]|\s*$|\s+(?:in|at|on|for|with|by|to|as|and|or|be|is|are|was|require|requires|take|takes"
+    r"|last|lasts|have|has|cost|costs|start|starts|offered|taught|completely|entirely|fully|online|remotely|part-time)\b)",
+    re.IGNORECASE)
+
+
+# "proof of English proficiency for the programme" (load test id 82), "taught through the program"
+# (id 58): the item asks about something else, and with the name added the programme page outranked
+# the page that answers it. Only the programme asked about itself counts ("complete the degree").
+_PREPOSITION_BEFORE = re.compile(
+    r"\b(?:for|to|in|into|of|through|within|about|from|at|on|with|during|throughout|after|before)\s*$",
+    re.IGNORECASE)
+
+
+def search_text(sub_question: str, message: str) -> str:
+    """The sub-question with the programme named, if it asks about "the degree" / "the programme"
+    itself and the whole message names the programme; otherwise the sub-question unchanged."""
+    if not _NAMES_PROGRAMME.search(message) or _NAMES_PROGRAMME.search(sub_question):
+        return sub_question
+    for m in _VAGUE_PROGRAMME.finditer(sub_question):
+        if not _PREPOSITION_BEFORE.search(sub_question[:m.start()]):
+            return f"{sub_question[:m.start()]}{m['det']} {PROGRAMME_NAME} {m['noun']}{sub_question[m.end():]}"
+    return sub_question
+
+
 def retrieve_contexts(
     sub_questions: list[SubQuestion],
     retrieve_fn: Callable[[str, int], list[SourceHit]],
     k: int,
     max_sub_questions: int,
     fallback_hits: list[SourceHit] = (),
+    message: str = "",
 ) -> None:
     """Q_i -> retrieval -> context_i. Sub-questions beyond max_sub_questions share
-    fallback_hits (the whole-question retrieval) instead of getting their own pass."""
+    fallback_hits (the whole-question retrieval) instead of getting their own pass.
+    message: the whole message, to name the programme in a vague item's search (search_text)."""
     for i, sq in enumerate(sub_questions):
-        hits = list(retrieve_fn(sq.text, k)) if i < max_sub_questions else list(fallback_hits)
+        query = search_text(sq.text, message)
+        if query != sq.text:
+            logger.info("[multipart 2/5] Q%s searched as %r", sq.label, query)
+        hits = list(retrieve_fn(query, k)) if i < max_sub_questions else list(fallback_hits)
         sq.hits = focus_hits(sq.text, hits)
         logger.info("[multipart 2/5] Q%s: %d chunk(s)%s - %r", sq.label, len(sq.hits),
                     f" (focused from {len(hits)} on {name_bigrams(sq.text)})" if len(sq.hits) < len(hits) else "",
@@ -489,6 +905,27 @@ def quote_relevant_context(question: str, hits: list[SourceHit], chat: Callable[
     return "" if SUBQUESTION_NOT_ANSWERED in reply else reply
 
 
+# "No. The available sources do not mention the possibility of completing the degree in English."
+# (2026-12-07): the "No" rests only on the sources being silent, which is "not covered", not a no.
+_ABSENCE_NO = re.compile(
+    r"^\s*No\s*[.,!]\s+(?=(?:the\s+)?(?:available\s+|provided\s+|given\s+)?"
+    r"(?:sources?|context|information|documents?)\s+(?:do|does)(?:\s+not|n't)\s+"
+    r"(?:mention|state|say|specify|cover|contain|provide|include|indicate|address)\b)",
+    re.IGNORECASE)
+
+
+def without_absence_no(reply: str) -> str:
+    """A reply that says "No." only because the sources do not mention the thing: the leading
+    "No." is removed, and a reply that is nothing but that one absence sentence becomes
+    SUBQUESTION_NOT_ANSWERED. Any other reply is returned unchanged."""
+    m = _ABSENCE_NO.match(reply)
+    if not m:
+        return reply
+    rest = reply[m.end():].strip()
+    logger.info("'No.' resting only on the sources' silence removed: %r", reply[:160])
+    return SUBQUESTION_NOT_ANSWERED if len(re.findall(r"[.!?](?:\s|$)", rest)) <= 1 else rest
+
+
 def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str]) -> None:
 
     for sq in sub_questions:
@@ -497,7 +934,7 @@ def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPromp
             sq.raw_answer = ""
             continue
         for part in question_parts(sq.text):
-            reply = chat(build_subquestion_prompt(sq.text, sq.hits, part)).strip()
+            reply = without_absence_no(chat(build_subquestion_prompt(sq.text, sq.hits, part)).strip())
             if SUBQUESTION_NOT_ANSWERED in reply:
                 reply = quote_relevant_context(part, sq.hits, chat)
             sq.part_answers.append((part, reply))
@@ -654,5 +1091,5 @@ def run_multipart_pipeline(
         return None
     logger.info("[multipart 1/5] %d sub-question(s): %s", len(sub_questions),
                 [f"{sq.label}: {sq.text}" for sq in sub_questions])
-    retrieve_contexts(sub_questions, retrieve_fn, k, max_sub_questions, fallback_hits)
+    retrieve_contexts(sub_questions, retrieve_fn, k, max_sub_questions, fallback_hits, message=question)
     return answer_multipart(preface, sub_questions, chat), sub_questions

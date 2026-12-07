@@ -14,12 +14,19 @@ from src.retrieval.multipart import (
     citable_url,
     document_frequencies,
     embedded_url,
+    referenced_links,
     source_urls,
 )
-from src.retrieval.retrieval import EmptyCollectionError, answer_question
+from src.retrieval.follow_up import standalone_question
+from src.retrieval.retrieval import EmptyCollectionError, _chat, answer_question
 from src.retrieval.spelling import correct_typos
 from src.services.default_contact import with_default_contact
-from src.services.gpa_conversion import try_answer_gpa_conversion
+from src.services.gpa_conversion import (
+    grade_reply_as_conversion,
+    is_grade_only_reply,
+    try_answer_gpa_conversion,
+    with_gpa_context,
+)
 from src.vectordb.chroma_client import get_collection
 
 logger = logging.getLogger(__name__)
@@ -59,6 +66,22 @@ _NLP_ABBREVIATION = re.compile(r"\bNLP\b", re.IGNORECASE)
 
 def with_full_programme_name(query: str) -> str:
     return _NLP_ABBREVIATION.sub("Natural Language Processing", query)
+
+
+# "your program in MA Natural Language Processing" (load test id 2): the programme is a Master of
+# Science, which the answer says first (the model silently wrote "MSc" and left the user unsure).
+# "MA" only in capitals, so "ma" in other words or languages does not count.
+_ARTS_DEGREE = r"(?:\bM\.\s?A\.|\bMA\b|(?i:master of arts|master in arts))"
+_PROGRAMME = r"(?i:natural language processing|\bnlp\b)"
+_ARTS_DEGREE_FOR_PROGRAMME = re.compile(
+    rf"{_ARTS_DEGREE}[^.?!\n]{{0,30}}?{_PROGRAMME}|{_PROGRAMME}[^.?!\n]{{0,15}}?{_ARTS_DEGREE}")
+MSC_NOTE = "The programme is the MSc (Master of Science) Natural Language Processing, not an MA."
+
+
+def with_degree_note(query: str, answer: str) -> str:
+    if not _ARTS_DEGREE_FOR_PROGRAMME.search(query) or answer.startswith(MSC_NOTE):
+        return answer
+    return f"{MSC_NOTE} {answer}"
 
 
 def without_programme_name(query: str) -> str:
@@ -128,10 +151,14 @@ def _select_primary_source(result, question: str) -> PrimarySource | None:
     )
 
 
-def _select_cited_sources(result, primary: PrimarySource | None) -> list[PrimarySource]:
-    if primary is None:
+def _select_cited_sources(result, primary: PrimarySource | None,
+                          without_primary: bool = False) -> list[PrimarySource]:
+    # without_primary: the best source was a curated Q&A entry with no link of its own; the pages
+    # the answer is supported by (source_urls) are still cited, so an answer copied from the
+    # official page is not left without any link (load test id 2, 2026-11-30)
+    if primary is None and not without_primary:
         return []
-    cited = [primary]
+    cited = [primary] if primary else []
     hit_for_url = {}
     for hit in result.sources:
         hit_for_url.setdefault(citable_url(hit), hit)
@@ -142,14 +169,26 @@ def _select_cited_sources(result, primary: PrimarySource | None) -> list[Primary
             continue
         hit = hit_for_url[url]
         cited.append(PrimarySource(title=hit.source or url, url=url, category=hit.category))
+    # a page the answer tells the user to visit ("the website for applicants who completed their
+    # Bachelor in India") comes right after the primary source; its link is only in a source's text
+    known = {c.url for c in cited}
+    referenced = [PrimarySource(title=url, url=url, category="")
+                  for url in referenced_links(result.answer, result.sources) if url not in known]
+    if referenced:
+        head = cited[:1] if primary else []
+        cited = (head + referenced + cited[len(head):])[:MAX_SOURCE_LINKS]
     return cited
 
 
-def _answer(query: str, k: int) -> AskResponse:
+def _answer(query: str, k: int, history: list[dict] | None = None) -> AskResponse:
     request_started = time.monotonic()
     collection = get_collection()
 
-    gpa_answer = try_answer_gpa_conversion(query)
+    # "9.98/10" answering the calculator's "which scale?" is read with the question it belongs to
+    gpa_answer = try_answer_gpa_conversion(with_gpa_context(query, history))
+    if gpa_answer is None and is_grade_only_reply(query):
+        # a bare grade whose chat names no programme: convert it rather than search the sources
+        gpa_answer = try_answer_gpa_conversion(grade_reply_as_conversion(query))
     if gpa_answer is not None:
         ask_response = AskResponse(
             question=query,
@@ -170,8 +209,10 @@ def _answer(query: str, k: int) -> AskResponse:
             logger.error("Automatic ingestion failed: %s", exc)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+        # a follow-up ("and for the winter semester?") becomes a standalone question with the chat
+        resolved = standalone_question(query, history, _chat)
         # typos and "NLP" first, so that e.g. "apply for Natural Langeage Processing" is recognised below
-        corrected_query = with_full_programme_name(correct_typos(query, collection))
+        corrected_query = with_full_programme_name(correct_typos(resolved, collection))
         retrieval_query = without_programme_name(corrected_query)
         programme_name_left_out = retrieval_query != corrected_query
         if programme_name_left_out:
@@ -192,14 +233,15 @@ def _answer(query: str, k: int) -> AskResponse:
             if result.multipart or nothing_covered
             else _select_primary_source(result, retrieval_query)
         )
-        cited_sources = _select_cited_sources(result, primary_source)
+        cited_sources = _select_cited_sources(result, primary_source,
+                                              without_primary=not (result.multipart or nothing_covered))
         if (programme_name_left_out and not result.multipart and not nothing_covered
                 and settings.programme_page_url not in {c.url for c in cited_sources}):
             cited_sources.append(PrimarySource(title=settings.programme_page_url,
                                                url=settings.programme_page_url, category="programs"))
         # the question matched nothing: add the study advisor (data_sources.yaml
         # "default contact", see src/services/default_contact.py) so the user has someone to ask
-        answer = with_default_contact(result.answer) if nothing_covered else result.answer
+        answer = with_default_contact(result.answer) if nothing_covered else with_degree_note(query, result.answer)
         ask_response = AskResponse(
             question=query,
             answer=answer,
@@ -209,6 +251,7 @@ def _answer(query: str, k: int) -> AskResponse:
             source=primary_source,
             cited_sources=cited_sources,
             categories_used=result.categories_used,
+            resolved_question=resolved if resolved != query else "",
         )
 
     logger.info("Whole /ask request took %.2fs", time.monotonic() - request_started)
@@ -223,5 +266,6 @@ def ask(request: AskRequest) -> AskResponse:
         request.k,
         request.use_category_filter,
     )
-    return _answer(request.query, request.k)
+    history = [turn.model_dump() for turn in request.history]
+    return _answer(request.query, request.k, history)
 

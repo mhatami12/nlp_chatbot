@@ -111,12 +111,90 @@ def _convert_to_german_gpa(achieved_grade: float, max_grade: float, min_passing_
     return round(german_gpa, 2)
 
 
+# "what is it in the German system?", "in German grades", "German scale" - asks for the German value
+# without "convert" (2026-12-01: "My GPA is (9.98/10), what is it in the German system?" got no answer)
+# Not "my German grade is 2.4": that grade is German already.
+_GERMAN_SCALE_PATTERN = re.compile(
+    r"\b(?:in|to|into|as)\s+(?:the\s+|a\s+)?german\s+(?:system|scale|grad\w*|gpa|equivalent|note)"
+    r"|\bgerman\s+(?:system|scale|equivalent)",
+    re.IGNORECASE,
+)
+
+
 def _is_gpa_conversion_request(question: str) -> bool:
     has_grade_token = bool(_GRADE_TOKEN_PATTERN.search(question))
     asks_german_equivalent = bool(_GERMAN_REQUEST_PATTERN.search(question))
     has_conversion_intent = bool(_CONVERSION_INTENT_PATTERN.search(question))
-    mentions_grading_system = "grading system" in question.lower()
+    mentions_grading_system = ("grading system" in question.lower()
+                               or bool(_GERMAN_SCALE_PATTERN.search(question)))
     return has_grade_token and asks_german_equivalent and (has_conversion_intent or mentions_grading_system)
+
+
+# "3,75/4,00": a decimal comma, as many grading systems write it
+_DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d{1,2}\b)")
+
+
+def _with_decimal_points(question: str) -> str:
+    return _DECIMAL_COMMA.sub(".", question)
+
+
+# A message that is only a grade with its scale: "9.98/10", "(9.98/10)", "9.98 out of 10",
+# "my gpa is 3,75/4". It is the reply to the calculator's own "Please reply with your grade and scale".
+_GRADE_ONLY_REPLY = re.compile(
+    r"^\W*(?:(?:my|it'?s|it\s+is)\s+)?(?:(?:c?gpa|grade|cgpa)\s*(?:is|=|:)?\s*)?\(?\s*\d+(?:[.,]\d+)?\s*"
+    r"(?:/|out\s+of|of)\s*\d+(?:[.,]\d+)?\s*\)?(?:\s*(?:scale|points?))?\W*$",
+    re.IGNORECASE,
+)
+# the calculator's questions for the scale (see the answers below)
+_ASKS_FOR_SCALE = ("'<grade>/<max>'", "Which scale is your grade on?", "Please reply with your grade and scale")
+
+
+def is_grade_only_reply(message: str) -> bool:
+    return bool(_GRADE_ONLY_REPLY.match(message.strip()))
+
+
+_HAS_NUMBER = re.compile(r"\d")
+_NUMBER = re.compile(r"\d+(?:[.,/]\d+)*")
+_EARLIER_USER_MESSAGES = 3
+
+
+def with_earlier_user_words(message: str, turns: list[dict]) -> str:
+    """"my gpa is 7.8. can I apply?" after "i am a student from india. I want to apply for nlp ..."
+    (2026-12-01): the programme, the country and the Bachelor's subject were in the earlier message,
+    so the calculator ignored the grade. A grade message is read with the words of the last user
+    messages - without their numbers, so an earlier grade is never taken for the new one."""
+    if not (_GRADE_TOKEN_PATTERN.search(message) and _HAS_NUMBER.search(message)):
+        return message
+    earlier = [t["text"] for t in turns if t.get("role") == "user"][-_EARLIER_USER_MESSAGES:]
+    if not earlier:
+        return message
+    context = " ".join(_NUMBER.sub(" ", text) for text in earlier)
+    return f"{message} ({' '.join(context.split())})"
+
+
+def with_gpa_context(message: str, history: list[dict] | None) -> str:
+    """A bare grade reply ("9.98/10") joined with the question the calculator asked it for, so the
+    subject, the programme and the German-grade request of that question are kept; without such a
+    question it is read as a conversion request. Any other message is returned unchanged."""
+    turns = [t for t in (history or []) if str(t.get("text", "")).strip()]
+    if not is_grade_only_reply(message):
+        return with_earlier_user_words(message, turns)
+    for i in range(len(turns) - 1, 0, -1):
+        if turns[i].get("role") == "assistant" and any(m in turns[i]["text"] for m in _ASKS_FOR_SCALE):
+            if turns[i - 1].get("role") == "user":
+                # the question that was asked for the scale, and the user's messages before it: the
+                # programme or country may be further back ("from india ... apply for nlp", then
+                # "my gpa is 7.8. can I apply?", then "it's 7.8/10" - 2026-12-01). Their numbers go,
+                # the grade is the one of this reply.
+                earlier = [t["text"] for t in turns[:i] if t.get("role") == "user"][-_EARLIER_USER_MESSAGES:]
+                context = " ".join(_NUMBER.sub(" ", text) for text in earlier)
+                return f"{message} ({' '.join(context.split())})"
+            break
+    return grade_reply_as_conversion(message)
+
+
+def grade_reply_as_conversion(message: str) -> str:
+    return f"Convert my GPA {message} to the German grading system."
 
 
 def try_answer_gpa_conversion(question: str) -> str | None:
@@ -125,6 +203,7 @@ def try_answer_gpa_conversion(question: str) -> str | None:
     Uses the modified Bavarian formula:
     German GPA = 1 + 3 * (max_grade - achieved_grade) / (max_grade - minimum_passing_grade)
     """
+    question = _with_decimal_points(question)
     if not _is_gpa_conversion_request(question):
         return _try_answer_nlp_eligibility(question)
 
@@ -275,6 +354,18 @@ _ELIGIBILITY_FOOTER = (
 )
 
 
+def _lower_pass_line(grade: float, scale: float, german: float, subject: str | None) -> str:
+    """The result with a minimum passing grade of 40% of the scale instead of 50%, when that changes
+    the verdict (7.8/10: 2.32 with 5 to pass, 2.10 with 4 to pass); "" otherwise."""
+    lower_pass = round(scale * 0.4, 2)
+    german_lower = _convert_to_german_gpa(grade, scale, lower_pass)
+    if german_lower is None or _verdict(german_lower, subject).split(" ", 1)[1] == \
+            _verdict(german, subject).split(" ", 1)[1]:
+        return ""
+    return (f"\nIf your university's minimum passing grade is {lower_pass:g} instead: about "
+            f"{german_lower:.2f}. {_verdict(german_lower, subject)}")
+
+
 def _try_answer_nlp_eligibility(question: str) -> str | None:
     """A grade-based eligibility question for the MSc NLP: the grading scale decides the answer,
     so ask for it when it is missing, otherwise convert the grade to the German scale and
@@ -310,6 +401,11 @@ def _try_answer_nlp_eligibility(question: str) -> str | None:
         )
         if achieved < min_pass:
             answer += " Note that your grade is below the passing threshold of that scale."
+        if assumed:
+            answer += _lower_pass_line(achieved, max_grade, german, subject)
+        if subject is None and _verdict(german, None).split(" ", 1)[1] != _verdict(1.0, None).split(" ", 1)[1]:
+            # the verdict depends on the subject: ask for it
+            answer += "\nTell me your Bachelor's subject for an exact answer."
         return f"{answer}\n{_ELIGIBILITY_FOOTER}"
 
     if _GERMAN_REQUEST_PATTERN.search(question):
@@ -321,26 +417,35 @@ def _try_answer_nlp_eligibility(question: str) -> str | None:
             )
         return f"{requirement}\nYou gave a German grade: {_verdict(grade, subject)}\n{_ELIGIBILITY_FOOTER}"
 
+    scales = [scale for scale in _CANDIDATE_SCALES if grade <= scale]
+    country = next((c for c in _COUNTRY_SCALE_HINTS if c in question.lower()), "")
+    if len(scales) == 1:
+        # 7.8 cannot be on a 4 or 5 scale (2026-12-01, a student from India)
+        which = (f"Of the common scales, {grade:g} fits only the {scales[0]:g}-point scale"
+                 + (f", which is common in {country.title()}" if country else "") + ".")
+    else:
+        which = "Which scale is your grade on?"
     lines = [
         f"A GPA of {grade:g} means different things in different grading systems, and Trier "
-        "University uses the German scale (1.0 = best, 4.0 = lowest pass). "
-        "Which scale is your grade on?",
+        f"University uses the German scale (1.0 = best, 4.0 = lowest pass). {which}",
         requirement,
-        f"If {grade:g} is already a German grade: {_verdict(grade, subject)}",
     ]
-    for scale in _CANDIDATE_SCALES:
-        if grade > scale:
-            continue
+    if 1.0 <= grade <= 4.0:     # a German grade is 1.0-4.0; 7.8 cannot be one
+        lines.append(f"If {grade:g} is already a German grade: {_verdict(grade, subject)}")
+    for scale in scales:
         german = _convert_to_german_gpa(grade, scale)
         if german is None:
             continue
         if grade < scale / 2:
             lines.append(f"If it is on a {scale:g} scale: it would be below the usual passing grade of {scale / 2:g}.")
-        else:
-            lines.append(
-                f"If it is on a {scale:g} scale: about {german:.2f} in the German system "
-                f"(assuming the minimum passing grade is {scale / 2:g}). {_verdict(german, subject)}"
-            )
+            continue
+        lines.append(
+            f"If it is on a {scale:g} scale: about {german:.2f} in the German system "
+            f"(assuming the minimum passing grade is {scale / 2:g}). {_verdict(german, subject)}"
+        )
+        line = _lower_pass_line(grade, scale, german, subject).strip()
+        if line:
+            lines.append(line)
     lines.append(
         "Please reply with your grade and scale, for example '2.9/4.0' (and the minimum passing "
         "grade of your university if you know it)."

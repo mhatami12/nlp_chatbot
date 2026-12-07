@@ -132,6 +132,18 @@ class SourceConfig:
     url: str
     category: str | None = None
     label: str | None = None
+    # "general": information for all study programmes, not specific to the NLP master's
+    scope: str | None = None
+    # put in front of every chunk of the page, so the model knows what the page is for
+    note: str | None = None
+    # the person or office the page is the contact for (e.g. the study advisor): with the label
+    # it becomes an English contact card chunk (src/ingestion/ingestion.py)
+    contact_name: str | None = None
+    # questions the contact card should answer ("Who is the dean of the faculty?")
+    questions: tuple[str, ...] = ()
+    # sections of the page that are not ingested: a chunk whose section title contains one of
+    # these (case-insensitive) is dropped, e.g. the lecturer-only entries of the Stud.IP FAQ
+    exclude_sections: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -139,6 +151,14 @@ class CrawlTarget:
     url: str
     category_hint: str | None = None
     seed_url: str | None = None
+    # scope and note of a data_sources.yaml entry: for the configured page itself only,
+    # never for the pages it links to
+    scope: str | None = None
+    note: str | None = None
+    label: str | None = None
+    contact_name: str | None = None
+    questions: tuple[str, ...] = ()
+    exclude_sections: tuple[str, ...] = ()
 
 
 @dataclass
@@ -180,6 +200,11 @@ def load_source_urls(path: Path) -> list[SourceConfig]:
                     url=entry["url"],
                     category=entry.get("category"),
                     label=entry.get("label"),
+                    scope=entry.get("scope"),
+                    note=entry.get("note"),
+                    contact_name=entry.get("contact_name"),
+                    questions=tuple(str(q) for q in entry.get("questions") or ()),
+                    exclude_sections=tuple(str(s) for s in entry.get("exclude_sections") or ()),
                 )
             )
     logger.info("Loaded %d configured source URL(s) from %s", len(sources), path.resolve())
@@ -323,6 +348,16 @@ def _parse_response(
         "url": url,
         "seed_url": target.seed_url or url,
     }
+    if target.scope:
+        doc["scope"] = target.scope
+    if target.note:
+        doc["note"] = " ".join(target.note.split())
+    if target.contact_name:
+        doc["contact_name"] = " ".join(target.contact_name.split())
+        doc["label"] = " ".join((target.label or "").split())
+        doc["questions"] = [" ".join(q.split()) for q in target.questions]
+    if target.exclude_sections:
+        doc["exclude_sections"] = [" ".join(s.split()) for s in target.exclude_sections]
     if not is_pdf and _structured_html_applies(url):
         # Raw HTML for src/ingestion/structured_html.py (section-aware chunking of
         # uni-trier.de pages). In memory only - never stored in ChromaDB.
@@ -431,6 +466,12 @@ def crawl_web_documents(seed_urls: list[str | SourceConfig], config: CrawlConfig
                 url=_normalize_url(source.url),
                 category_hint=source.category,
                 seed_url=source.url,
+                scope=source.scope,
+                note=source.note,
+                label=source.label,
+                contact_name=source.contact_name,
+                questions=source.questions,
+                exclude_sections=source.exclude_sections,
             )
         )
 

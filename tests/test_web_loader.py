@@ -355,3 +355,22 @@ def test_crawl_web_documents_respects_max_pages_safety_cap():
         )
 
     assert len(docs) <= 3
+
+
+def test_scope_and_note_reach_the_configured_page_only(tmp_path):
+    from src.ingestion.web_loader import load_source_urls
+    path = tmp_path / "sources.yaml"
+    path.write_text("sources:\n  - url: https://www.uni-trier.de/a\n    category: admission\n"
+                    "    scope: general\n    note: General information for all programmes.\n")
+    (source,) = load_source_urls(path)
+    assert source.scope == "general" and source.note == "General information for all programmes."
+
+
+def test_exclude_sections_reach_the_configured_page_only(tmp_path):
+    from src.ingestion.web_loader import CrawlTarget, load_source_urls
+    path = tmp_path / "sources.yaml"
+    path.write_text("sources:\n  - url: https://www.uni-trier.de/faq\n    category: stud.ip\n"
+                    "    exclude_sections:\n      - (page)\n      - als  Dozent*in\n")
+    (source,) = load_source_urls(path)
+    assert source.exclude_sections == ("(page)", "als  Dozent*in")
+    assert CrawlTarget(url="https://www.uni-trier.de/linked").exclude_sections == ()

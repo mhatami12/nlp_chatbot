@@ -2,6 +2,8 @@ sources:
   - url: https://www.uni-trier.de/en/studies/application-admission/application-english-taught-master-programmes
     category: admission
     label: English-taught master's application
+    # specific to the NLP master's: takes precedence over general pages (scope: general)
+    note: Specific to the English-taught master's programmes, which include the MSc Natural Language Processing.
   - url: https://www.uni-trier.de/en/studies/application-admission/application-english-taught-master-programmes/proof-of-english-language-proficiency
     category: requirements
     label: English proficiency proof
@@ -29,6 +31,21 @@ sources:
   - url: https://www.uni-trier.de/en/studies/application-admission/faq
     category: admission
     label: Admission FAQ
+  # application deadlines for applicants (offer letter), not for enrolled students; the canonical
+  # address of https://www.uni-trier.de/index.php?id=62798&L=2. General information for all
+  # programmes: the English-taught master's page above is the one specific to the NLP master's
+  - url: https://www.uni-trier.de/en/studies/counselling-services/service-information/academic-calendar/current-application-dates
+    category: admission
+    label: Current application dates and deadlines for all programmes (general information)
+    scope: general
+    note: General information for all study programmes at Trier University, not specific to the MSc Natural Language Processing; the English-taught master's application page gives the dates specific to it.
+  # re-registration is for students who are already enrolled
+  - url: https://www.uni-trier.de/en/studies/during-your-studies/organizing-your-studies/re-registration
+    # not "admission": the re-registration periods were then given as the application deadline
+    category: re_registration
+    # the semester dates worth mentioning: winter semester 15 June - 15 September,
+    # summer semester 15 January - 15 March (scripts/augment_email_qa.py keeps these in answers)
+    label: Re-registration periods for the winter and summer semester
   - url: https://www.uni-trier.de/en/university/directions-contact/contact
     category: contact
     label: University contact page
@@ -76,7 +93,37 @@ sources:
     default_contact: true
     label: Study advisory for Computer Linguistics and Digital Humanities, Natural Language Processing, nlp, NLP
     contact_name: Dr. Simon Werner
+    # questions its English contact card answers (the page itself is German)
+    questions:
+      - Who is the contact person for Natural Language Processing (NLP)?
+      - Who is the study advisor for the NLP master's?
+      - Who is the study advisor?
   - url: https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii
     category: Contact Dean
     label: Contact Dean of Faculty II
-    contact_name: Dekanat Fachbereich II
+    # "Dekanat" is the dean's office, not a person (the answer was "Dekanat Fachbereich II is the dean")
+    contact_name: The Dean's office of Faculty II (Dekanat Fachbereich II)
+    # questions its English contact card answers (the page itself is German)
+    questions:
+      - Who is the dean of the faculty?
+      - Who is the dean?
+      - How can I contact the dean?
+  - url: https://www.uni-trier.de/en/studium/studienfinanzierung/stipendien
+    category: Scholarship
+    label: Scholarships (study financing)
+  - url: https://www.uni-trier.de/universitaet/wichtige-anlaufstellen/zimk/lernplattform-studip
+    category: stud.ip
+    label: Stud.IP learning platform (ZIMK)
+  - url: https://www.uni-trier.de/universitaet/wichtige-anlaufstellen/zimk/lernplattform-studip/haeufig-gestellte-fragen-zu-studip
+    category: stud.ip
+    label: Stud.IP frequently asked questions (ZIMK)
+    # entries for lecturers and staff are not ingested: the tutor-entry answer was retrieved for
+    # an unrelated student question. A chunk is dropped if its section title contains one of these
+    # (case-insensitive); the kept chunks keep their ids.
+    exclude_sections:
+      - (page)                                    # the bare chapter headings ("1) Stud.IP - Übersicht ...")
+      - als Dozent*in                             # lecturer questions (courses, other lecturers, Panopto)
+      - Tutor*innen für meine Lehrveranstaltungen # how lecturers add tutors
+      - Welche Einstellungen kann ich bei meinen Veranstaltungen
+      - Sekretariat                               # access for secretariat staff
+      - VCRP Videoserver                          # linking lecture videos (lecturers)

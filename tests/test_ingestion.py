@@ -390,3 +390,49 @@ def test_ensure_ingested_rebuilds_on_category_drift(tmp_path, monkeypatch):
 
     mock_run.assert_called_once_with(collection, tmp_path, allow_local_fallback=False)
     assert result == fake_result
+
+
+def test_scope_and_note_go_into_the_metadata_not_the_embedded_text():
+    doc = {"note": "General information for all programmes.", "scope": "general"}
+    assert ingestion._with_scope(doc, {"url": "u"}) == {
+        "url": "u", "scope": "general", "source_note": "General information for all programmes."}
+    assert ingestion._with_scope({}, {"url": "u"}) == {"url": "u"}
+
+
+def test_a_contact_entry_gets_one_english_contact_card_per_question():
+    doc = {"url": "https://www.uni-trier.de/x/studienberatung", "contact_name": "Dr. Simon Werner",
+           "label": "Study advisory for Natural Language Processing"}
+    assert ingestion.contact_cards(doc) == [
+        "Study advisory for Natural Language Processing\n"
+        "Q: Who is the contact for: Study advisory for Natural Language Processing?\n"
+        "A: Dr. Simon Werner. The contact details are on the page linked below."]
+    doc["questions"] = ["Who is the study advisor?", "Who is the contact person for NLP?"]
+    cards = ingestion.contact_cards(doc)
+    assert [c.split("\n")[1] for c in cards] == ["Q: Who is the study advisor?", "Q: Who is the contact person for NLP?"]
+    assert ingestion.contact_cards({"url": "u", "label": "no contact"}) == []
+
+
+def test_excluded_sections_are_dropped_and_kept_chunks_keep_their_ids(tmp_path, monkeypatch):
+    import chromadb
+
+    monkeypatch.setattr(ingestion.settings, "translate_german_chunks", False)
+    collection = chromadb.PersistentClient(path=str(tmp_path / "chroma_db")).get_or_create_collection(
+        name="test", metadata={"hnsw:space": "cosine"}, embedding_function=DeterministicEmbeddingFunction(),
+    )
+    structured = [("Chapter heading", {"section": "(page)"}),
+                  ("How do I log in? With your account.", {"section": "How do I log in?"}),
+                  ("Lecturers add tutors in the course.", {"section": "How can I as Dozent*in add tutors?"}),
+                  ("Where is the help? Top right.", {"section": "Where is the help?"})]
+    url = "https://example.com/faq"
+    doc = {"id": "faq", "source": url, "url": url, "category": "stud.ip", "text": "FAQ",
+           "exclude_sections": ["(page)", "als dozent*in", "AS DOZENT*IN"]}
+    with patch("src.ingestion.ingestion._structured_chunks", return_value=structured):
+        ingestion.ingest_documents(collection, [doc])
+
+    ids = sorted(collection.get()["ids"])
+    assert ids == [ingestion.chunk_id(url, 1), ingestion.chunk_id(url, 3)]
+
+
+def test_excluded_section_ignores_pages_without_exclusions():
+    assert not ingestion._excluded_section({"url": "u"}, {"section": "(page)"})
+    assert not ingestion._excluded_section({"exclude_sections": ["Dozent"]}, {})

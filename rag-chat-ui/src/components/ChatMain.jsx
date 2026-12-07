@@ -9,6 +9,10 @@ function newRequestId() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// chat continuation: the last 5 question/answer pairs go with every question
+const HISTORY_MESSAGES = 10;
+const HISTORY_TEXT_CHARS = 1500;
+
 function ChatMain({ t, messages, setMessages, conversationId }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('idle'); // idle | loading | result | error
@@ -114,6 +118,12 @@ function ChatMain({ t, messages, setMessages, conversationId }) {
     // the bottom even if the user had scrolled up, so the loading state and
     // incoming answer are immediately visible.
     isPinnedToBottomRef.current = true;
+    // the last 5 question/answer pairs of this chat, so the server understands a follow-up
+    // such as "and for the winter semester?"; long answers are cut, only their topic matters
+    const history = messages
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text)
+      .slice(-HISTORY_MESSAGES)
+      .map((m) => ({ role: m.role, text: m.text.slice(0, HISTORY_TEXT_CHARS) }));
     setMessages((prev) => [...prev, { role: 'user', text: question }]);
     setQuery('');
     setError('');
@@ -131,7 +141,7 @@ function ChatMain({ t, messages, setMessages, conversationId }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Request-ID': requestId },
         credentials: 'include',
-        body: JSON.stringify({ query: question }),
+        body: JSON.stringify({ query: question, history }),
         signal: controller.signal,
       });
 
