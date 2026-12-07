@@ -935,3 +935,35 @@ def test_a_test_missing_from_the_accepted_list_is_answered_with_the_list():
              "- Cambridge Certificate in Advanced English (CAE)")
     assert grounded_lines(reply, context, question="Is a Duolingo English Test accepted?") == reply
 
+
+def test_a_yes_whose_statement_the_context_makes_is_kept():
+    # 2026-11-24 "Is TOEFL accepted?": "Yes, TOEFL is accepted as proof of English language
+    # proficiency." was dropped because the page never says "Yes"; the answer became "not covered"
+    from src.retrieval.multipart import grounded_text
+    context = ("The following tests are accepted as proof of English language proficiency:\n"
+               "- TOEFL (Code 9208): at least 80 points (internet based)")
+    answer = "Yes, TOEFL is accepted as proof of English language proficiency."
+    assert grounded_text(answer, context) == answer
+    # a test that is not in the context still loses its "Yes"
+    assert grounded_text("Yes, the Duolingo English Test is accepted as proof of English proficiency.", context) == ""
+
+
+def test_a_capitalised_name_is_searched_as_a_keyword():
+    # 2026-11-30 "Who is Rettinger?" had no keyword: the question was lower-cased before spaCy,
+    # which then tagged "rettinger" ADJ
+    from src.retrieval.retrieval import _extract_keywords
+    assert _extract_keywords("Who is Rettinger?") == ["Rettinger"]
+    # keywords of ordinary words still do not depend on the casing
+    assert _extract_keywords("How can I apply?") == _extract_keywords("how can i apply?") == ["apply"]
+
+
+def test_the_keyword_leg_gets_the_question_as_typed_and_the_embedding_the_lower_case():
+    from unittest.mock import MagicMock, patch
+    from src.retrieval.retrieval import retrieve
+    fusion = MagicMock()
+    fusion.retrieve.return_value = []
+    with patch("src.retrieval.retrieval._build_fusion_retriever", return_value=fusion):
+        retrieve(MagicMock(), "Who is Rettinger?", 4)
+    query_bundle = fusion.retrieve.call_args.args[0]
+    assert query_bundle.query_str == "Who is Rettinger?"
+    assert query_bundle.embedding_strs == ["who is rettinger?"]

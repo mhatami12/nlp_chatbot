@@ -41,9 +41,9 @@ def _detect_question_categories(question: str) -> list[str]:
             detected_categories.append(category)
 
     if detected_categories:
-        logger.info("Detected question categories: %s", detected_categories)
+        logger.debug("Detected question categories: %s", detected_categories)
     else:
-        logger.info("No specific categories detected; will use general search")
+        logger.debug("No specific categories detected; will use general search")
 
     return detected_categories
 
@@ -85,6 +85,6 @@ class CategoryFilterPostprocessor(BaseNodePostprocessor):
 
         filtered = [n for n in nodes if n.node.metadata.get("category") in categories]
         if not filtered:
-            logger.info("Category filter %s matched no nodes; keeping unfiltered results", categories)
+            logger.debug("Category filter %s matched no nodes; keeping unfiltered results", categories)
             return nodes
         return filtered

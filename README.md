@@ -67,7 +67,10 @@ The knowledge base is the shared ChromaDB collection (`CHATBOT_COLLECTION_NAME`)
 
 - `data_sources.yaml` lists the seed pages. The crawler follows their links (also links written
   in the text) up to `CHATBOT_CRAWL_MAX_DEPTH` hops and `CHATBOT_CRAWL_MAX_PAGES` pages, within
-  `CHATBOT_CRAWL_ALLOWED_DOMAINS`.
+  `CHATBOT_CRAWL_ALLOWED_DOMAINS`. An entry with `stop_at: "<heading>"` is cut at that
+  heading: the heading and everything after it are not ingested and their links are not
+  followed (e.g. `stop_at: "Publications"` on a professor's page). If the page has no such
+  heading, it is left out and a warning is logged.
 - Web pages are chunked by section, PDFs with pdfplumber (text layer only, no OCR), the exam
   regulations by § and module.
 - Curated Q&A entries are added separately with `scripts/ingest_manual_qa.py`, and a single new
@@ -129,8 +132,8 @@ variables. Open `http://127.0.0.1:8000/`. The API docs (Swagger UI) are at
 
 ## Running with Docker
 
-The Docker setup is meant for a server without a GPU: the image installs the CPU-only build of
-torch, and `docker-compose.yml` sets `CHATBOT_DEVICE=cpu`.
+By default the Docker setup is meant for a server without a GPU: the image installs the CPU-only
+build of torch, and `docker-compose.yml` sets `CHATBOT_DEVICE=cpu`. For a GPU, see below.
 
 1. Put the `.env` described above next to `docker-compose.yml`.
 2. Build and start:
@@ -141,12 +144,28 @@ torch, and `docker-compose.yml` sets `CHATBOT_DEVICE=cpu`.
    ```
 
 - The frontend is built inside the image, so no `npm` is needed on the server.
-- The app listens on port 8000.
+- The app listens on port 8000, or on `CHATBOT_PORT` from `.env` (e.g. `CHATBOT_PORT=8080` on a
+  server where ChromaDB already uses port 8000).
 - Logs and the downloaded models are kept in `./var`, so they survive rebuilding the image.
 - `OMP_NUM_THREADS` / `MKL_NUM_THREADS` in `docker-compose.yml` should match the number of CPU
   cores of the server.
 - After a code change: `git pull` and `docker compose up -d --build`. After a change of `.env`
   only: `docker compose up -d`.
+
+### On the GPU server
+
+`docker-compose.gpu.yml` runs the query embedding and the reranking on the GPU: it builds the image
+with the CUDA build of torch, gives the container the GPU and 2 CPU cores, and sets
+`CHATBOT_DEVICE=cuda`. bge-m3 is then loaded in float16 (about 1.1 GB). vLLM on the same GPU has to
+leave room for it (`--gpu-memory-utilization 0.75` on the 11 GB 2080 Ti), since Docker cannot limit
+the GPU memory of a container.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+```
+
+ChromaDB's own copy of bge-m3 is only used for ingestion and stays on the CPU
+(`CHATBOT_CHROMA_EMBEDDING_DEVICE=cpu`).
 
 ## Configuration
 
@@ -232,21 +251,41 @@ more than `CHATBOT_RATE_LIMIT_PER_MINUTE` questions within a minute (or one IP a
 
 Every request gets a short id (or keeps a safe incoming `X-Request-ID`), which is written into
 every log line of that request and returned in the `X-Request-ID` response header. The same id is
-sent to the vLLM server. Each step also logs its time:
+sent to the vLLM server.
+
+Each question is logged step by step (`src/utils/pipeline_log.py`). Every step starts with a line
+of dashes and its number, says what its numbers mean, and lists one chunk per line:
 
 ```
-2026-11-09 10:12:03 [INFO] [a3f9c2d1] src.retrieval.retrieval: Reranked 15 candidate(s) in 1.20s
+----------------------------------------------------------------------------------------------------
+[5] RERANK (cross-encoder cross-encoder/ms-marco-MiniLM-L-6-v2) - 25 candidate(s), best 4 kept, 0.18s
+    question: 'how can i apply?'
+    score = how well the chunk answers the question, read together with it: higher = better (KEPT = goes to step 6)
+KEPT   1. score   6.83 | /en/studies/application-admission/... | Application: ...
+```
+
+| Step | What it shows | Number |
+|---|---|---|
+| 1 REWRITE | the question before and after the rewrite, for the model and for the search | - |
+| 2 VECTOR SEARCH | the 25 closest chunks (bge-m3) | cosine distance, lower = closer |
+| 3 KEYWORD SEARCH | the keywords and the chunks that contain them | number of keyword matches |
+| 4 FUSION | both lists together: the candidates for the reranker | 0.8 x vector + 0.2 x keyword |
+| 5 RERANK | all candidates in the cross-encoder's order, the best 4 kept | relevance, higher = better |
+| 6 FILTER | distance threshold and category: the chunks the model gets | KEPT / DIST / CAT |
+| 7 PROMPT | the full prompt | - |
+| 8 ANSWER | the model's answer, the sentences the grounding check dropped, the final answer | - |
+
+A step is one log entry over several lines, so `grep <id>` shows only its first line. To read one
+request completely:
+
+```bash
+sed -n '/\[a3f9c2d1\] src.api.routes.ask: Received/,/\[a3f9c2d1\] src.api.routes.ask: Whole/p' logs/app_$(date +%F).log
+docker compose logs -f --tail 0 chatbot                      # live, on the server
 ```
 
 Each day has its own file, `logs/app_<YYYY-MM-DD>.log` (`var/logs/` in Docker); files older than
 `log_backup_days` (60) are deleted. Hugging Face Hub requests made while the models load (their
 404s only mean an optional model file does not exist) are not logged.
-
-```bash
-grep a3f9c2d1 logs/app_$(date +%F).log                       # every line of one request (today)
-docker compose logs chatbot | grep a3f9c2d1                  # every line of one request
-docker compose logs --since 5m chatbot | grep "took\|Reranked"   # time of each step
-```
 
 ## Tests
 

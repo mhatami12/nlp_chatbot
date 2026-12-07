@@ -216,7 +216,7 @@ def test_nothing_is_stored_and_there_is_no_history_api():
         assert client.get(path).status_code == 404
 
 
-from src.api.routes.ask import with_full_programme_name, without_programme_name  # noqa: E402
+from src.retrieval.rewrite import with_full_programme_name, without_programme_name  # noqa: E402
 from src.config import settings  # noqa: E402
 
 
@@ -351,7 +351,7 @@ def test_rate_limiter_counts_per_address_and_forgets_after_the_window():
     assert limiter.allow("a", 2, now=61)
 
 
-from src.api.routes.ask import with_programme_coordinator  # noqa: E402
+from src.retrieval.rewrite import with_programme_coordinator  # noqa: E402
 
 
 def test_coordinator_in_any_spelling_asks_for_the_nlp_programme_co_ordinator():
@@ -366,3 +366,68 @@ def test_coordinator_in_any_spelling_asks_for_the_nlp_programme_co_ordinator():
     assert with_programme_coordinator("How can I apply?") == "How can I apply?"
     assert with_programme_coordinator("Who coordinates the exams?") == "Who coordinates the exams?"
 
+
+
+from src.retrieval.rewrite import with_credit_point_terms, with_named_programme  # noqa: E402
+
+
+def test_generic_references_to_the_programme_name_the_nlp_programme():
+    # 2026-11-24 "How many ECTS do I need for the degree?" was answered for Geoinformatics
+    assert with_named_programme("How many ECTS do I need for the degree?") == (
+        "How many ECTS do I need for the Natural Language Processing master's degree?")
+    assert with_named_programme("How long is the programme?") == (
+        "How long is the Natural Language Processing master's programme?")
+    # a programme is already named, or another one: unchanged
+    for query in ["How long is the Natural Language Processing programme?", "Is the Data Science programme in English?",
+                  "How long is the master's thesis?", "How can I apply?"]:
+        assert with_named_programme(query) == query
+
+
+def test_ects_is_searched_together_with_lp_and_credit_points():
+    assert with_credit_point_terms("How many ECTS do I need?") == "How many ECTS credit points (LP) do I need?"
+    assert with_credit_point_terms("How many ECTS credits do I need?") == "How many ECTS credits do I need?"
+    assert with_credit_point_terms("How can I apply?") == "How can I apply?"
+
+
+def test_apply_to_the_programme_is_still_asked_as_the_general_question():
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()) as mock_answer:
+        client.post("/api/ask", json={"query": "How can I apply to the programme?"})
+    assert mock_answer.call_args.args[1] == "How can I apply?"
+
+
+def test_the_ects_rewrite_is_only_used_for_the_search_not_shown_to_the_model():
+    # 2026-11-30 given "How many ECTS credit points (LP) ...", the model answered "The available
+    # sources do not include ECTS credit points among the accepted units"
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()) as mock_answer:
+        client.post("/api/ask", json={"query": "How many ECTS do I need for the degree?"})
+    assert mock_answer.call_args.args[1] == (
+        "How many ECTS do I need for the Natural Language Processing master's degree?")
+    assert mock_answer.call_args.kwargs["search_query"] == (
+        "How many ECTS credit points (LP) do I need for the Natural Language Processing master's degree?")
+
+
+from src.retrieval.rewrite import with_study_advisor  # noqa: E402
+
+
+def test_advisor_without_a_programme_asks_for_the_nlp_study_advisor():
+    # 2026-11-30 "Who is advisor" got no name: the study advisory page was too far from the question
+    for query in ["Who is advisor", "Who is the advisor?", "Who is my academic advisor?"]:
+        assert "the study advisor of the Natural Language Processing programme" in with_study_advisor(query)
+    for query in ["Who can be my thesis advisor?", "Who is the advisor for Data Science?",
+                  "give me Natural Language Processing advisor", "Can I get advice on my application?"]:
+        assert with_study_advisor(query) == query
+
+
+from src.retrieval.rewrite import with_english_proficiency  # noqa: E402
+
+
+def test_language_certificates_are_searched_as_the_proof_of_english_proficiency():
+    # 2026-11-30 "What language certificates do you accept?" got the German courses, UNIcert and DSH
+    assert "proof of English language proficiency" in with_english_proficiency("What language certificates do you accept?")
+    for query in ["Which English tests are accepted?", "Do I need a German language certificate?",
+                  "Can I take German courses at the Language Center?"]:
+        assert with_english_proficiency(query) == query

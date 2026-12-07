@@ -17,7 +17,7 @@ from src.retrieval.multipart import (
     source_urls,
 )
 from src.retrieval.retrieval import EmptyCollectionError, answer_question
-from src.retrieval.spelling import correct_typos
+from src.retrieval.rewrite import rewrite_query
 from src.services.default_contact import with_default_contact
 from src.services.gpa_conversion import try_answer_gpa_conversion
 from src.vectordb.chroma_client import get_collection
@@ -36,54 +36,6 @@ def _extract_markdown_link_url(text: str) -> str | None:
     """The link cited in a manual-QA entry's text - a markdown link or a written-out URL,
     uni-trier.de first (see multipart.embedded_url). Name kept for existing callers."""
     return embedded_url(text) or None
-
-
-# "How can I apply (for/to) (the) (MSc) Natural Language Processing (programme)?" is asked as
-# "How can I apply?": the chatbot is only about this programme, and with the name in it the
-# question matched the NLP application-deadline Q&A entry so strongly that the general
-# application pages were filtered out (answer: only the deadlines). The programme page is then
-# added as a second link.
-_APPLY_FOR_PROGRAMME = re.compile(
-    r"\b(apply(?:ing)?)\s+(?:(?:for|to|into|in)\s+)?(?:the\s+)?"
-    r"(?:(?:M\.?\s?Sc\.?|M\.?\s?A\.?|master'?s?)\s+(?:(?:programme|program|degree)\s+)?(?:in\s+|of\s+)?)?"
-    r"(?:natural\s+language\s+processing|NLP)"
-    r"(?:\s+(?:master'?s?|programme|program|degree|course|studies))*\b",
-    re.IGNORECASE,
-)
-
-
-# "NLP" / "nlp" is written out, so a question gives the same answer whether it says "NLP" or
-# "Natural Language Processing"
-_NLP_ABBREVIATION = re.compile(r"\bNLP\b", re.IGNORECASE)
-
-
-def with_full_programme_name(query: str) -> str:
-    return _NLP_ABBREVIATION.sub("Natural Language Processing", query)
-
-
-# "coordinator" in any spelling becomes the wording of the official page ("Programme
-# Co-ordinator"). 2026-11-24 "who is cordinator" got no answer: the typo correction only knows
-# words of the knowledge base, which spells it "Co-ordinator" (a hyphenated word it skips).
-# Vector distance to the study information page with the co-ordinator: "who is cordinator"
-# 0.619, "who is the programme co-ordinator" 0.461, "who is the natural language processing
-# programme co-ordinator" 0.296 (threshold 0.45) - so the programme name is added when missing.
-_COORDINATOR = re.compile(r"\b(?:(?:programme|program|study)\s+)?co+-?o?r+d+i+n+at[eo]r\b", re.IGNORECASE)
-_PROGRAMME_NAME = re.compile(r"\bNLP\b|natural\s+language\s+processing", re.IGNORECASE)
-
-
-def with_programme_coordinator(query: str) -> str:
-    if not _COORDINATOR.search(query):
-        return query
-    wording = "programme co-ordinator" if _PROGRAMME_NAME.search(query) else (
-        "Natural Language Processing programme co-ordinator")
-    return _COORDINATOR.sub(wording, query, count=1)
-
-
-def without_programme_name(query: str) -> str:
-
-    if not _APPLY_FOR_PROGRAMME.search(query):
-        return query
-    return re.sub(r"\s+([?.!,])", r"\1", _APPLY_FOR_PROGRAMME.sub(r"\1", query)).strip()
 
 
 def _score_primary_source_candidate(
@@ -181,13 +133,11 @@ def _answer(query: str, k: int) -> AskResponse:
         )
     else:
         # typos and "NLP" first, so that e.g. "apply for Natural Langeage Processing" is recognised below
-        corrected_query = with_full_programme_name(correct_typos(with_programme_coordinator(query), collection))
-        retrieval_query = without_programme_name(corrected_query)
-        programme_name_left_out = retrieval_query != corrected_query
-        if programme_name_left_out:
-            logger.info("Programme name after 'apply' left out: %r -> %r", corrected_query, retrieval_query)
+        rewritten = rewrite_query(query, collection)
+        retrieval_query = rewritten.question
+        programme_name_left_out = rewritten.programme_name_left_out
         try:
-            result = answer_question(collection, retrieval_query, k)
+            result = answer_question(collection, retrieval_query, k, search_query=rewritten.retrieval)
         except EmptyCollectionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

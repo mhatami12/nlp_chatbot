@@ -9,6 +9,8 @@ RUN npm run build
 
 # --- 2. backend ------------------------------------------------------------------------------
 FROM python:3.12-slim
+# torch build: CPU-only by default; docker-compose.gpu.yml sets a CUDA build for the GPU server
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cpu
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -16,7 +18,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --index-url https://download.pytorch.org/whl/cpu \
+RUN pip install --index-url "$TORCH_INDEX" \
         "torch==$(grep -i '^torch==' requirements.txt | cut -d= -f3)" \
  && pip install -r requirements.txt \
  && python -c "import numpy, spacy; spacy.load('en_core_web_sm'); print('numpy', numpy.__version__, 'spacy', spacy.__version__)"
