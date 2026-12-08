@@ -46,16 +46,20 @@ def main():
     args = ap.parse_args()
 
     sources = yaml.safe_load(open(settings.data_sources_file))["sources"]
-    declared = {s["url"]: s for s in sources if isinstance(s, dict) and s.get("url")}
+    declared = {s["url"]: s for s in sources}
     if args.url not in declared:
         sys.exit("add the url to data_sources.yaml first (with its category)")
 
     response = _fetch_url(args.url)
     if response is None:
         sys.exit("could not fetch the url")
-    source = declared[args.url]
-    doc = _parse_response(CrawlTarget(url=args.url, category_hint=source.get("category"),
-                                      stop_at=source.get("stop_at")), response)
+    entry = declared[args.url]
+    doc = _parse_response(CrawlTarget(url=args.url, category_hint=entry.get("category"),
+                                      scope=entry.get("scope"), note=entry.get("note"),
+                                      label=entry.get("label"), contact_name=entry.get("contact_name"),
+                                      questions=tuple(entry.get("questions") or ()),
+                                      exclude_sections=tuple(entry.get("exclude_sections") or ())),
+                            response)
     if doc is None:
         sys.exit("no text could be extracted (or its stop_at heading is missing)")
 

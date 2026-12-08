@@ -391,41 +391,51 @@ def _timestamp_collection(tmp_path):
                                            embedding_function=DeterministicEmbeddingFunction())
 
 
-def test_every_written_chunk_gets_created_at_and_updated_at(tmp_path):
-    # the collection is shared and ChromaDB's API does not say when a chunk was written
-    collection = _timestamp_collection(tmp_path)
-    document = [{"id": "a", "source": "a", "url": "https://example.com/a", "category": "programs",
-                 "text": "The programme has five mandatory modules."}]
-    with patch("src.vectordb.write_log.time.time", return_value=1_000):
-        ingestion.ingest_documents(collection, document)
-    with patch("src.vectordb.write_log.time.time", return_value=2_000):
-        ingestion.ingest_documents(collection, document)
-
-    metadatas = collection.get(include=["metadatas"])["metadatas"]
-    assert metadatas and all(m["created_at"] == 1_000 and m["updated_at"] == 2_000 for m in metadatas)
-    assert collection.get(where={"updated_at": {"$gt": 1_500}})["ids"]
+    mock_run.assert_called_once_with(collection, tmp_path, allow_local_fallback=False)
+    assert result == fake_result
 
 
-def test_clearing_the_collection_records_the_deleted_ids(tmp_path, monkeypatch):
-    import json
-    from src.vectordb import write_log
-    monkeypatch.setattr(write_log.settings, "log_dir", tmp_path / "logs")
-    collection = _timestamp_collection(tmp_path)
-    collection.add(ids=["x1", "x2"], documents=["one", "two"])
-
-    ingestion._clear_collection(collection)
-
-    assert collection.count() == 0
-    entry = json.loads((tmp_path / "logs" / write_log.DELETIONS_FILE).read_text().splitlines()[-1])
-    assert entry["count"] == 2 and sorted(entry["ids"]) == ["x1", "x2"]
-    assert entry["reason"].startswith("full re-ingestion") and entry["deleted_at"] > 0
+def test_scope_and_note_go_into_the_metadata_not_the_embedded_text():
+    doc = {"note": "General information for all programmes.", "scope": "general"}
+    assert ingestion._with_scope(doc, {"url": "u"}) == {
+        "url": "u", "scope": "general", "source_note": "General information for all programmes."}
+    assert ingestion._with_scope({}, {"url": "u"}) == {"url": "u"}
 
 
-def test_timestamps_without_a_stored_chunk_use_the_current_time():
-    from src.vectordb.write_log import with_timestamps
+def test_a_contact_entry_gets_one_english_contact_card_per_question():
+    doc = {"url": "https://www.uni-trier.de/x/studienberatung", "contact_name": "Dr. Simon Werner",
+           "label": "Study advisory for Natural Language Processing"}
+    assert ingestion.contact_cards(doc) == [
+        "Study advisory for Natural Language Processing\n"
+        "Q: Who is the contact for: Study advisory for Natural Language Processing?\n"
+        "A: Dr. Simon Werner. The contact details are on the page linked below."]
+    doc["questions"] = ["Who is the study advisor?", "Who is the contact person for NLP?"]
+    cards = ingestion.contact_cards(doc)
+    assert [c.split("\n")[1] for c in cards] == ["Q: Who is the study advisor?", "Q: Who is the contact person for NLP?"]
+    assert ingestion.contact_cards({"url": "u", "label": "no contact"}) == []
 
-    class NoGet:  # e.g. the capture object of scripts/add_source.py
-        pass
 
-    assert with_timestamps(NoGet(), ["a"], [{"url": "u"}], now=5) == [{"url": "u", "created_at": 5, "updated_at": 5}]
+def test_excluded_sections_are_dropped_and_kept_chunks_keep_their_ids(tmp_path, monkeypatch):
+    import chromadb
 
+    monkeypatch.setattr(ingestion.settings, "translate_german_chunks", False)
+    collection = chromadb.PersistentClient(path=str(tmp_path / "chroma_db")).get_or_create_collection(
+        name="test", metadata={"hnsw:space": "cosine"}, embedding_function=DeterministicEmbeddingFunction(),
+    )
+    structured = [("Chapter heading", {"section": "(page)"}),
+                  ("How do I log in? With your account.", {"section": "How do I log in?"}),
+                  ("Lecturers add tutors in the course.", {"section": "How can I as Dozent*in add tutors?"}),
+                  ("Where is the help? Top right.", {"section": "Where is the help?"})]
+    url = "https://example.com/faq"
+    doc = {"id": "faq", "source": url, "url": url, "category": "stud.ip", "text": "FAQ",
+           "exclude_sections": ["(page)", "als dozent*in", "AS DOZENT*IN"]}
+    with patch("src.ingestion.ingestion._structured_chunks", return_value=structured):
+        ingestion.ingest_documents(collection, [doc])
+
+    ids = sorted(collection.get()["ids"])
+    assert ids == [ingestion.chunk_id(url, 1), ingestion.chunk_id(url, 3)]
+
+
+def test_excluded_section_ignores_pages_without_exclusions():
+    assert not ingestion._excluded_section({"url": "u"}, {"section": "(page)"})
+    assert not ingestion._excluded_section({"exclude_sections": ["Dozent"]}, {})

@@ -10,8 +10,13 @@ TRAILING_URL_PUNCTUATION = ".,;:!?)]}"
 DISALLOWED_CHARS = re.compile(r"[^\w\s.,;:?!'\"()\-/%+@&]|_", re.UNICODE)
 
 
+# slashes and "out of" signs other than "/" (fraction slash, division slash, fullwidth solidus,
+# division sign), so a grade such as "9.98⁄10" keeps its scale instead of becoming "9.98 10"
+_SLASH_LIKE = str.maketrans({"\u2044": "/", "\u2215": "/", "\uff0f": "/", "\u00f7": "/"})
+
+
 def _clean_segment(text: str) -> str:
-    text = html.unescape(text)
+    text = html.unescape(text).translate(_SLASH_LIKE)
     text = BeautifulSoup(text, "html.parser").get_text(" ")
     text = DISALLOWED_CHARS.sub(" ", text)
     return text.replace("\r\n", "\n").replace("\r", "\n")
@@ -52,13 +57,21 @@ MIN_DISTINCT_WORD_SHARE = 0.2
 NOT_A_QUESTION = "Please write your question in words."
 
 
+# a grade with its scale - "9.98/10", "(3,75/4,00)", "9.98 out of 10", "GPA: 3.5/4" - is the reply the
+# GPA calculator asks for, although it is mostly digits (2026-12-01: it was rejected as "not words")
+GRADE_INPUT = re.compile(r"\d+(?:[.,]\d+)?\s*(?:/|out of|of)\s*\d+(?:[.,]\d+)?", re.IGNORECASE)
+
+
 def meaningless_reason(text: str) -> str | None:
 
     visible = re.sub(r"\s", "", text)
-    if not visible or not _WORD.search(text):
+    if not visible:
         return NOT_A_QUESTION
-    if len(_LETTER.findall(visible)) / len(visible) < MIN_LETTER_SHARE:
-        return NOT_A_QUESTION
+    if not GRADE_INPUT.search(text):    # a grade needs no words; everything else does
+        if not _WORD.search(text):
+            return NOT_A_QUESTION
+        if len(_LETTER.findall(visible)) / len(visible) < MIN_LETTER_SHARE:
+            return NOT_A_QUESTION
     words = [w.lower() for w in _WORD.findall(text)]
     if len(words) >= MIN_REPEAT_CHECK_WORDS and len(set(words)) / len(words) < MIN_DISTINCT_WORD_SHARE:
         return "Your message repeats the same words. Please write your question."

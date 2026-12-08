@@ -87,3 +87,22 @@ def test_list_cut_by_size_limit_repeats_its_introduction():
     assert second[1] == intro and second[2].startswith("- ")
     # a non-list piece starting a new chunk gets no repeated introduction
     assert _pack("P:", ["a" * 600, "b" * 600]) == ["P:\n" + "a" * 600, "P:\n" + "b" * 600]
+
+
+from src.ingestion.structured_html import _label_semester_period  # noqa: E402
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Summer semester 2027 (Apr 1st 2027 - Sep 31st 2027)",
+     "Summer semester 2027 (semester runs Apr 1st 2027 - Sep 31st 2027; this is not an application deadline)"),
+    ("winter semester 2027/28 (Oct 1st 2027 - Mar 31th 2028) – Application deadlines:",
+     "winter semester 2027/28 (semester runs Oct 1st 2027 - Mar 31th 2028; this is not an application deadline) – Application deadlines:"),
+    ("Wintersemester 2027/28 (01.10.2027 – 31.03.2028)",
+     "Wintersemester 2027/28 (semester runs 01.10.2027 – 31.03.2028; this is not an application deadline)"),
+    # not a semester period: unchanged
+    ("Non-EU applicants: May 4th 2027 - May 31st 2027", "Non-EU applicants: May 4th 2027 - May 31st 2027"),
+    ("summer semester 2027 (ETM)", "summer semester 2027 (ETM)"),
+])
+def test_semester_period_in_brackets_is_labelled(text, expected):
+    # 2026-11-23 the semester's end was given as the application deadline
+    assert _label_semester_period(text) == expected

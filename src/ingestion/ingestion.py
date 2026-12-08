@@ -185,6 +185,45 @@ def _structured_chunks(doc: dict) -> list[tuple[str, dict]] | None:
         return None
 
 
+def _excluded_section(doc: dict, extra: dict) -> bool:
+    """True if the chunk's section title contains one of the exclude_sections of its
+    data_sources.yaml entry (case-insensitive). Structured chunks only: plain chunks have no
+    section title. Page-level chunks have the section "(page)"."""
+    section = (extra.get("section") or "").lower()
+    return any(pattern.lower() in section for pattern in doc.get("exclude_sections") or ())
+
+
+def contact_cards(doc: dict) -> list[str]:
+    """An English chunk for a page that data_sources.yaml names as a contact (contact_name + label).
+    The study advisory and the dean's office pages are German ("Studienberatung", "Dekanat"), so
+    "who is the contact person for NLP?" and "who is the dean of the faculty?" never retrieved them
+    (2026-11-26); this chunk gives such questions the name and the page."""
+    name, label = doc.get("contact_name"), doc.get("label") or ""
+    if not name:
+        return []
+    # question-shaped, like the curated Q&A entries: "Contact: Contact Dean of Faculty II" stayed
+    # beyond the distance threshold for "who is the dean of the faculty?" (0.51). One card per
+    # question of the entry: all questions in one card put "who is the dean?" at 0.4527, just
+    # beyond the threshold
+    questions = doc.get("questions") or [f"Who is the contact for: {label}?"]
+    # the model copies the answer line literally, and URLs are cut from answers (the page is shown
+    # as the source link): "A: <label>: <name>. Contact details: <url>" came out as "... Contact
+    # details" with nothing after it, so the answer is one clean sentence and the URL stays out
+    return [f"{label}\nQ: {q}\nA: {name}. The contact details are on the page linked below." for q in questions]
+
+
+def _with_scope(doc: dict, metadata: dict) -> dict:
+    """scope and note of the page's data_sources.yaml entry. The note ("General information for all
+    study programmes ...") is shown to the model in front of the page's text (format_context) but is
+    NOT part of the embedded chunk text: in the text, "MSc Natural Language Processing" in the notes
+    made both application pages match almost every NLP question (2026-11-23 run: 68 changed sources)."""
+    if doc.get("scope"):
+        metadata["scope"] = doc["scope"]
+    if doc.get("note"):
+        metadata["source_note"] = doc["note"]
+    return metadata
+
+
 def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -> int:
 
     ids, texts, metadatas = [], [], []
@@ -225,12 +264,15 @@ def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -
             # unchanged, so fact extractors / audience notes / categories behave as before.
             logger.info("Structured chunking for %s: %d chunk(s)", doc["source"], len(structured))
             for i, (chunk, extra) in enumerate(structured):
+                # skipped after numbering, so the kept chunks keep their ids
+                if _excluded_section(doc, extra):
+                    continue
                 ids.append(chunk_id(doc["url"], i))
                 texts.append(chunk)
-                metadatas.append(structured_metadata(
+                metadatas.append(_with_scope(doc, structured_metadata(
                     doc["url"], doc.get("category", "general"), _document_type(doc["url"]),
                     extra, CHUNK_STRATEGY_VERSION,
-                ))
+                )))
             doc_chunks = []
         else:
             doc_chunks = chunk_text(cleaned_text)
@@ -250,13 +292,25 @@ def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -
         for i, chunk in enumerate(doc_chunks):
             ids.append(f"{doc['id']}_chunk{i}")
             texts.append(chunk)
-            metadatas.append({
+            metadatas.append(_with_scope(doc, {
                 "source": doc["source"],
                 "category": doc.get("category", "general"),
                 "url": doc.get("url", doc["source"]),
                 "chunk_strategy": CHUNK_STRATEGY_VERSION,
                 "synthesized": chunk in synthesized_facts,
-            })
+            }))
+        for i, card in enumerate(contact_cards(doc)):
+            ids.append(f"{doc['id']}_contact_card{i}")
+            texts.append(card)
+            metadatas.append(_with_scope(doc, {
+                "source": doc["source"],
+                "category": doc.get("category", "general"),
+                "url": doc.get("url", doc["source"]),
+                "chunk_strategy": CHUNK_STRATEGY_VERSION,
+                "synthesized": True,
+                # the cards of one page say the same: one slot in the retrieval results
+                "dedupe_key": f"{doc['id']}_contact_card",
+            }))
         for i, note in enumerate(audience_notes):
             ids.append(f"{doc['id']}_audience_{note['audience']}_{i}")
             texts.append(note["text"])
@@ -271,6 +325,12 @@ def ingest_documents(collection: "chromadb.Collection", documents: list[dict]) -
 
     if not ids:
         return 0
+
+    if settings.translate_german_chunks:
+        from src.ingestion.translation import english_companions
+
+        extra_ids, extra_texts, extra_metadatas = english_companions(ids, texts, metadatas)
+        ids, texts, metadatas = ids + extra_ids, texts + extra_texts, metadatas + extra_metadatas
 
     max_batch_size = collection._client.get_max_batch_size()
     embedding_function = collection._embedding_function

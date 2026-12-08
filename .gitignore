@@ -22,6 +22,10 @@ logs/
 .env
 .idea/
 
+# student emails and everything generated from them (scripts/augment_email_qa.py)
+data/*.xlsx
+eval_data/augmented/
+
 .serena/
 
 Library/

@@ -357,70 +357,20 @@ def test_crawl_web_documents_respects_max_pages_safety_cap():
     assert len(docs) <= 3
 
 
-def test_load_source_urls_reads_stop_at(tmp_path):
-    config = tmp_path / "sources.yaml"
-    config.write_text(
-        "sources:\n"
-        "  - url: https://example.com/prof\n"
-        "    category: contact\n"
-        "    stop_at: Publications\n"
-    )
-
-    assert web_loader.load_source_urls(config)[0].stop_at == "Publications"
+def test_scope_and_note_reach_the_configured_page_only(tmp_path):
+    from src.ingestion.web_loader import load_source_urls
+    path = tmp_path / "sources.yaml"
+    path.write_text("sources:\n  - url: https://www.uni-trier.de/a\n    category: admission\n"
+                    "    scope: general\n    note: General information for all programmes.\n")
+    (source,) = load_source_urls(path)
+    assert source.scope == "general" and source.note == "General information for all programmes."
 
 
-def _fake_fetch_from(pages):
-    def fake_fetch(url, **kwargs):
-        response = Mock()
-        response.raise_for_status = Mock()
-        response.headers = {"content-type": "text/html"}
-        response.content = pages[url]
-        return response
-    return fake_fetch
-
-
-def test_a_seed_with_stop_at_is_cut_at_that_heading():
-    # 2026-12-01: a professor's page ends in a long publication list whose co-author names
-    # would answer questions about other people
-    pages = {
-        "https://www.uni-trier.de/prof": (
-            b"<html><body><div id='content'><h1>Prof. Dr. A</h1><p>A is a full professor.</p>"
-            b"<h2>Vita</h2><p>A studied in Munich.</p>"
-            b"<h2>Publications</h2><p>Werner, Simon, et al. POV Learning.</p>"
-            b"<a href='/paper'>paper</a></div></body></html>"
-        ),
-        "https://www.uni-trier.de/paper": b"<html><body>Paper page.</body></html>",
-    }
-    with patch("src.ingestion.web_loader._fetch_url", side_effect=_fake_fetch_from(pages)):
-        docs = web_loader.crawl_web_documents(
-            [web_loader.SourceConfig(url="https://www.uni-trier.de/prof", stop_at="Publications")],
-            web_loader.CrawlConfig(max_depth=1, allowed_domains=["uni-trier.de"]),
-        )
-
-    assert [d["url"] for d in docs] == ["https://www.uni-trier.de/prof"]  # no link of the cut part
-    doc = docs[0]
-    assert "A studied in Munich." in doc["text"]
-    for kept in (doc["text"], doc["html_bytes"].decode()):
-        assert "Publications" not in kept and "Werner" not in kept
-
-
-def test_a_seed_whose_stop_at_heading_is_missing_is_left_out():
-    pages = {"https://www.uni-trier.de/prof": b"<html><body><h2>Vita</h2><p>Text.</p></body></html>"}
-    with patch("src.ingestion.web_loader._fetch_url", side_effect=_fake_fetch_from(pages)):
-        docs = web_loader.crawl_web_documents(
-            [web_loader.SourceConfig(url="https://www.uni-trier.de/prof", stop_at="Publications")],
-            web_loader.CrawlConfig(max_depth=0, allowed_domains=["uni-trier.de"]),
-        )
-
-    assert docs == []
-
-
-def test_pages_without_stop_at_are_not_cut():
-    pages = {"https://www.uni-trier.de/a": b"<html><body><h2>Publications</h2><p>List.</p></body></html>"}
-    with patch("src.ingestion.web_loader._fetch_url", side_effect=_fake_fetch_from(pages)):
-        docs = web_loader.crawl_web_documents(
-            [web_loader.SourceConfig(url="https://www.uni-trier.de/a")],
-            web_loader.CrawlConfig(max_depth=0, allowed_domains=["uni-trier.de"]),
-        )
-
-    assert "List." in docs[0]["text"]
+def test_exclude_sections_reach_the_configured_page_only(tmp_path):
+    from src.ingestion.web_loader import CrawlTarget, load_source_urls
+    path = tmp_path / "sources.yaml"
+    path.write_text("sources:\n  - url: https://www.uni-trier.de/faq\n    category: stud.ip\n"
+                    "    exclude_sections:\n      - (page)\n      - als  Dozent*in\n")
+    (source,) = load_source_urls(path)
+    assert source.exclude_sections == ("(page)", "als  Dozent*in")
+    assert CrawlTarget(url="https://www.uni-trier.de/linked").exclude_sections == ()

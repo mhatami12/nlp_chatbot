@@ -575,6 +575,29 @@ def test_yes_no_verdict_not_in_context_is_dropped():
                          "A: No. Subsequent registration is not possible.") == "No. Subsequent registration is not possible."
 
 
+def test_yes_whose_claim_stands_in_one_context_line_is_kept():
+    # 2026-11-30: "Is NLP taught in English?" - the model's correct answer was dropped because the
+    # context never says "Yes"; the page heading states it
+    from src.retrieval.multipart import unsupported_yes_no
+
+    ctx = ("English taught Master's courses – Natural Language Processing (Master of Science):\n"
+           "Automation is bringing about profound changes in all areas of social and professional life.")
+    assert not unsupported_yes_no("Yes, Natural Language Processing is taught in English.", ctx)
+    # the claim's words spread over two lines are not enough
+    assert unsupported_yes_no("Yes, Natural Language Processing brings changes in English.", ctx)
+    # a claim with a word the context lacks is not enough
+    assert unsupported_yes_no("Yes, Natural Language Processing is taught online in English.", ctx)
+    # "No" stays strict even when its words are in one line
+    assert unsupported_yes_no("No, Natural Language Processing is not taught in English.", ctx)
+    # too short a claim says nothing
+    assert unsupported_yes_no("Yes, it is.", "It is English.")
+    # a question line holds the words but asserts nothing (2026-11-30, 300-question run)
+    faq = ("Can I work part-time while studying?\n"
+           "Q: Can I work part-time while studying?\n"
+           "A: The programme is not offered on a part-time basis.")
+    assert unsupported_yes_no("Yes, you can work part-time while studying.", faq)
+
+
 def test_second_part_repeating_the_first_is_not_repeated():
     from src.retrieval.multipart import SubQuestion, validate_grounding
 
@@ -895,9 +918,11 @@ from src.retrieval.postprocessors import VECTOR_DISTANCE_METADATA_KEY  # noqa: E
 from src.retrieval.retrieval import _filter_reranked_nodes  # noqa: E402
 
 
-def _node(category: str, distance: float) -> NodeWithScore:
-    metadata = {"category": category, VECTOR_DISTANCE_METADATA_KEY: distance}
-    return NodeWithScore(node=TextNode(text=category, metadata=metadata), score=1.0)
+def _node(category: str, distance: float | None, score: float = 1.0) -> NodeWithScore:
+    metadata = {"category": category}
+    if distance is not None:
+        metadata[VECTOR_DISTANCE_METADATA_KEY] = distance
+    return NodeWithScore(node=TextNode(text=category, metadata=metadata), score=score)
 
 
 def test_language_test_names_make_a_question_a_requirements_question():
@@ -905,11 +930,26 @@ def test_language_test_names_make_a_question_a_requirements_question():
         assert "requirements" in _detect_question_categories(question)
 
 
+def test_re_registration_questions_have_their_own_category():
+    # "student" alone made such questions campus_life only, and the filter could drop the page
+    for question in ["When do students re-register?", "What is the re-registration deadline?",
+                     "When is the reregistration for the summer semester?", "Wann ist die Rückmeldung?",
+                     "Bis wann muss ich die Rueckmeldung machen?", "How much is the semester fee?"]:
+        assert "re_registration" in _detect_question_categories(question)
+    # registering for an exam is not re-registration
+    assert "re_registration" not in _detect_question_categories("How do I register for the exam?")
+    # 2026-11-23: as "admission", the re-registration periods were given as the application deadline
+    for question in ["Until when can I apply for the winter semester?",
+                     "When does the application period for the summer semester end?"]:
+        categories = _detect_question_categories(question)
+        assert "admission" in categories and "re_registration" not in categories
+
+
 def test_a_close_chunk_of_another_category_is_not_lost_to_distant_matching_chunks():
     # 2026-11-22 "Is TOEFL accepted?": only "admission" was detected; the English proficiency
     # page (requirements, 0.415) was dropped and the admission chunks were all above 0.45
-    close = _node("requirements", 0.415)
-    distant = [_node("admission", 0.47), _node("admission", 0.50)]
+    close = _node("requirements", 0.415, score=3.0)
+    distant = [_node("admission", 0.47, score=-8.0), _node("admission", 0.50, score=-9.0)]
     kept = _filter_reranked_nodes([close, *distant], QueryBundle("accepted?"))
     assert kept == [close]
 
@@ -936,53 +976,435 @@ def test_a_test_missing_from_the_accepted_list_is_answered_with_the_list():
     assert grounded_lines(reply, context, question="Is a Duolingo English Test accepted?") == reply
 
 
-def test_a_yes_whose_statement_the_context_makes_is_kept():
-    # 2026-11-24 "Is TOEFL accepted?": "Yes, TOEFL is accepted as proof of English language
-    # proficiency." was dropped because the page never says "Yes"; the answer became "not covered"
+
+from src.retrieval.multipart import unsupported_facts  # noqa: E402
+
+
+def test_a_written_out_month_is_grounded_by_its_abbreviation():
+    # 2026-11-23 "until July 15th for EU nationals" was dropped: the source says "May 1st - Jul 15th"
+    support = "the application period is May 1st - May 31st for non-EU and May 1st - Jul 15th for EU."
+    assert unsupported_facts("You can apply until July 15th for EU nationals.", support) == []
+    assert unsupported_facts("Enrolment closes in Sept.", "deadline: Sept. 15th") == []
+    # a month the source does not name is still caught, and "mar" in "marks" is no March
+    assert unsupported_facts("The deadline is in August.", support) == ["August"]
+    assert unsupported_facts("It ends in March.", "the marks are published") == ["March"]
+
+
+from src.retrieval.retrieval import _strip_semester_period_sentences  # noqa: E402
+
+
+def test_sentences_repeating_the_semester_period_label_are_dropped():
+    answer = ("For the summer semester, the application period ends on September 30th, which is the end of "
+              "the semester and not an application deadline. The deadlines are as follows:\n"
+              "- For admission free courses: German and EU applicants must apply by Mar 15th.")
+    assert _strip_semester_period_sentences(answer) == (
+        "The deadlines are as follows:\n- For admission free courses: German and EU applicants must apply by Mar 15th.")
+    assert _strip_semester_period_sentences("Apply by May 31st.") == "Apply by May 31st."
+
+
+def test_dean_questions_have_the_contact_dean_category():
+    for question in ["who is the dean of the faculty?", "Wer ist der Dekan?", "How do I contact the dean's office?"]:
+        assert "Contact Dean" in _detect_question_categories(question)
+
+
+
+def test_a_chunk_is_kept_when_the_cross_encoder_finds_it_relevant_or_it_is_very_close():
+    from src.retrieval.postprocessors import RelevancePostprocessor
+    keep = RelevancePostprocessor(min_rerank_score=-5.0, confident_max_distance=0.40)
+    relevant_but_far = _node("admission", 0.456, score=2.1)     # "how to apply" (2026-11-26)
+    very_close = _node("admission", 0.39, score=-7.0)
+    keyword_only_irrelevant = _node("admission", None, score=-8.5)  # used to pass with no distance
+    far_and_irrelevant = _node("admission", 0.44, score=-9.0)
+    kept = keep.postprocess_nodes([relevant_but_far, very_close, keyword_only_irrelevant, far_and_irrelevant],
+                                  QueryBundle("how to apply"))
+    assert kept == [relevant_but_far, very_close]
+
+
+def test_rerank_keeps_one_chunk_per_dedupe_key(monkeypatch):
+    from src.retrieval import retrieval as r
+
+    class FakeReranker:
+        def predict(self, pairs, show_progress_bar=False):
+            return [float(len(text)) for _, text in pairs]   # longer text = better
+
+    monkeypatch.setattr(r, "_reranker", FakeReranker())
+    german = TextNode(id_="page_s1_000", text="Studienberatung", metadata={})
+    english = TextNode(id_="page_s1_000_en", text="Study advisory office", metadata={"dedupe_key": "page_s1_000"})
+    para_a = TextNode(id_="qa_1_c0", text="thesis reg how pls", metadata={"dedupe_key": "q1"})
+    para_b = TextNode(id_="qa_1_c1", text="how to register the thesis", metadata={"dedupe_key": "q1"})
+    other = TextNode(id_="other", text="x", metadata={})
+    kept = r._rerank_nodes("q", [NodeWithScore(node=n, score=0) for n in (german, english, para_a, para_b, other)], 3)
+    assert [n.node.node_id for n in kept] == ["qa_1_c1", "page_s1_000_en", "other"]
+
+
+def test_rerank_keeps_at_most_max_augmented_hits_augmented_chunks(monkeypatch):
+    from src.retrieval import retrieval as r
+
+    class FakeReranker:
+        def predict(self, pairs, show_progress_bar=False):
+            return [float(len(text)) for _, text in pairs]
+
+    monkeypatch.setattr(r, "_reranker", FakeReranker())
+    monkeypatch.setattr(r.settings, "max_augmented_hits", 1)
+    aug = [TextNode(id_=f"a{i}", text="augmented answer " * (5 - i), metadata={"augmented": True, "dedupe_key": f"q{i}"})
+           for i in range(3)]
+    page = TextNode(id_="page", text="official page", metadata={})
+    kept = r._rerank_nodes("q", [NodeWithScore(node=n, score=0) for n in aug + [page]], 4)
+    assert [n.node.node_id for n in kept] == ["a0", "page"]
+
+
+# --- load test id 2 (2026-11-30): eligibility e-mail with a Chinese Literature degree ---
+
+def test_advice_needs_strong_support_and_verdicts_on_the_user_are_dropped():
+    from src.retrieval.multipart import grounded_lines, grounded_text
+
+    ctx = ("Applicants to the MSc in Natural Language Processing programme must fulfil the following "
+           "requirements:\nBachelor's degree in one of the following subjects:\n"
+           "- computer science (minimum grade 2.3) with:\n"
+           "A detailed checklist for potential applicants can be found here. Please consult this checklist "
+           "and the programme website first.")
+    dropped = []
+    out = grounded_text("You should consider taking relevant courses or obtaining certifications in computer science. "
+                        "Given your background in Chinese Literature, you are not eligible to apply for the programme. "
+                        "You should consult the detailed checklist for potential applicants and the programme website.",
+                        ctx, dropped=dropped)
+    assert out == "You should consult the detailed checklist for potential applicants and the programme website."
+    assert len(dropped) == 2
+    # a condition is not a verdict
+    assert grounded_text("If you meet the requirements, you can apply for the programme.",
+                         ctx + "\nYou can apply for the programme if you meet the requirements.")
+    # an advice lead-in is not kept as "restating the question", nor its list
+    answer = ("You should include the following in your application:\n"
+              "- Your Bachelor's degree in Chinese Literature\n"
+              "- Any relevant coursework in computer science")
+    assert grounded_lines(answer, ctx, question="Am I eligible with a Bachelor's degree in Chinese Literature?") == ""
+
+
+def test_inline_arrow_lists_become_list_lines_in_the_prompt():
+    from src.prompts.prompts import format_context
+
+    hit = SourceHit(text="A: Bachelor's degree in one of the following subjects: -> computational linguistics "
+                         "(minimum grade 2.5) -> computer science (minimum grade 2.3) with: at least 20 Credits",
+                    source="manual-qa:x", distance=1.0, category="requirements", url="", chunk_id="manual-qa:x")
+    assert ("subjects:\n- computational linguistics (minimum grade 2.5)\n- computer science (minimum grade 2.3) "
+            "with: at least 20 Credits") in format_context([hit])
+
+
+def test_request_sentences_of_a_long_message():
+    from src.retrieval.retrieval import request_sentences
+
+    email = ("I am writing to inquire about the eligibility criteria for your program. I have a Bachelor's degree "
+             "in Chinese Literature. I am interested in how the program integrates artificial intelligence, "
+             "knowledge graphs, machine learning and deep learning. The emphasis on practical skills is very "
+             "appealing to me. Given my background, I would like to know if I am eligible to apply for your program.")
+    assert request_sentences(email) == ("I am writing to inquire about the eligibility criteria for your program. "
+                                        "Given my background, I would like to know if I am eligible to apply for "
+                                        "your program.")
+    assert request_sentences("Am I eligible with a degree in Chinese Literature?") == ""   # short: as it is
+
+
+def test_paraphrases_of_one_question_do_not_fill_the_candidate_pool():
+    from llama_index.core.schema import NodeWithScore, TextNode
+    from src.retrieval.retrieval import diverse_candidates
+
+    paraphrases = [NodeWithScore(node=TextNode(id_=f"aug{i}", text="q", metadata={
+        "augmented": True, "dedupe_key": f"manual-qa:email-{i // 5}"}), score=1.0) for i in range(60)]
+    official = [NodeWithScore(node=TextNode(id_=f"page{i}", text="p", metadata={}), score=0.5) for i in range(5)]
+    kept = diverse_candidates(paraphrases + official, 25)
+    ids = [n.node.node_id for n in kept]
+    assert sum(i.startswith("aug") for i in ids) == 8             # max_augmented_candidates
+    assert ids[:2] == ["aug0", "aug5"]                            # one per question
+    assert all(f"page{i}" in ids for i in range(5))
+
+
+def test_ma_for_the_programme_gets_the_msc_note():
+    from src.api.routes.ask import MSC_NOTE, with_degree_note
+
+    assert with_degree_note("your program in MA Natural Language Processing", "X") == f"{MSC_NOTE} X"
+    assert with_degree_note("Master of Arts in NLP?", "X").startswith(MSC_NOTE)
+    for query in ["I have an MA in history. Can I apply to NLP?", "MSc NLP", "ma nlp"]:
+        assert with_degree_note(query, "X") == "X"
+
+
+def test_steps_copied_from_the_context_under_an_advice_lead_in_stay():
+    # 300-question run 2026-11-30: "NLP thesis registration" lost its whole list when advice lead-ins
+    # were not kept at all
+    from src.retrieval.multipart import grounded_lines
+
+    ctx = ("The master thesis is written in English. The thesis is supervised by an examiner from "
+           "Department II. Register the thesis with the examination office.")
+    answer = ("To register for the thesis, you should follow these steps:\n"
+              "- Ensure that your master thesis is written in English.\n"
+              "- Register the thesis with the examination office.")
+    assert grounded_lines(answer, ctx, question="thesis registration") == answer
+    # a lead-in whose items all go is dropped with them; the sentence before it stays
+    answer = ("The thesis is supervised by an examiner from Department II. You should also bring the following:\n"
+              "- Your favourite pen\n- A laptop with a charger")
+    assert grounded_lines(answer, ctx, question="thesis registration") == \
+        "The thesis is supervised by an examiner from Department II."
+
+
+def test_an_ordinal_semester_matches_the_numbered_semester_of_the_source():
+    from src.retrieval.multipart import unsupported_facts
+
+    plan = "Research Case Studies (P)\nSem.: Wi\nCP: 15\n3. Semester (Wi)M"
+    assert unsupported_facts("The module is offered in the third semester (Wi).", plan) == []
+    assert unsupported_facts("The module is offered in the second semester.", plan) == ["second"]
+    # a "3" that is not a semester number does not count
+    assert unsupported_facts("It is offered in the third semester.", "The module has 3 parts.") == ["third"]
+
+
+def test_contact_details_under_an_advice_lead_in_stay():
+    # chat follow-up 2026-11-30 "how can I contact him?": phone and e-mail were dropped as advice items
+    from src.retrieval.multipart import grounded_lines
+
+    ctx = "Dr. phil. Simon Werner\nTel.: +49 651 201-2265\nE-Mail: werners@uni-trier.de"
+    answer = ("To contact Dr. phil. Simon Werner, you can use the following:\n"
+              "- Phone: +49 651 201-2265\n- Email: werners@uni-trier.de")
+    assert grounded_lines(answer, ctx, question="how can I contact Dr. phil. Simon Werner?") == answer
+    # an invented address is still not a verified detail
+    answer = "You should write to the following:\n- Email: advisor@example.org"
+    assert grounded_lines(answer, ctx, question="how can I contact him?") == ""
+
+
+def test_yes_for_a_list_item_is_read_with_the_list_lead_in():
+    # 2026-11-30: "Is TOEFL accepted?" - "Yes, TOEFL is accepted ..." was dropped, the lead-in and the
+    # TOEFL item are two lines
+    from src.retrieval.multipart import unsupported_yes_no
+
+    ctx = ("Proof of English language proficiency:\n"
+           "Applicants must prove their English language proficiency at a level equivalent to C1. The following "
+           "tests are accepted as proof of English proficiency. The test must have been taken within the last "
+           "three years:\n"
+           "- TOEFL (Code 9208): at least 80 points (internet based)\n"
+           "- IELTS: at least 6.5 points\n"
+           "Applicants are exempt from providing above proof if at least one of the following conditions is met:\n"
+           "- a degree taught in English")
+    assert not unsupported_yes_no("Yes, TOEFL is accepted as proof of English language proficiency.", ctx)
+    assert not unsupported_yes_no("Yes, IELTS is accepted as proof of English proficiency.", ctx)
+    # an item of another list does not inherit this lead-in
+    assert unsupported_yes_no("Yes, a degree taught in English is accepted as proof of English proficiency.", ctx)
+    # a test that is not listed
+    assert unsupported_yes_no("Yes, Duolingo is accepted as proof of English proficiency.", ctx)
+    # a negated lead-in does not make a "Yes"
+    assert unsupported_yes_no("Yes, TOEFL ITP is accepted as proof of English proficiency.",
+                              "The following tests are not accepted as proof of English proficiency:\n- TOEFL ITP")
+    # nested items: the parent item carries over, a sibling does not
+    plan = ("Bachelor's degree in one of the following subjects:\n"
+            "- linguistics (minimum grade 2.3) with:\n"
+            "  - at least 20 Credits in Computer Science\n"
+            "- computer science (minimum grade 2.3)")
+    assert not unsupported_yes_no("Yes, a Bachelor's degree in linguistics with at least 20 Credits in Computer "
+                                  "Science is one of the subjects.", plan)
+    from src.retrieval.multipart import _statements
+    sibling = [s for s in _statements(plan, False) if s.endswith("- computer science (minimum grade 2.3)")]
+    assert sibling == ["- computer science (minimum grade 2.3)",
+                       "Bachelor's degree in one of the following subjects: - computer science (minimum grade 2.3)"]
+
+
+def test_yes_claim_acronyms_must_be_in_the_source_and_the_university_name_adds_nothing():
+    from src.retrieval.multipart import unsupported_yes_no
+
+    ctx = ("The following tests are accepted as proof of English proficiency:\n"
+           "- TOEFL (Code 9208): at least 80 points (internet based) Institutional Test report\n"
+           "- IELTS / IELTS Academic Online (total score of at least 6.5 points)\n"
+           "- Cambridge Certificate in Advanced English (CAE)")
+    # "ITP" is nowhere in the source (2026-11-30 the TOEFL line made it a "Yes")
+    assert unsupported_yes_no("Yes, TOEFL ITP is accepted as proof of English proficiency.", ctx)
+    assert not unsupported_yes_no("Yes, the Cambridge Certificate in Advanced English (CAE) is accepted as proof "
+                                  "of English proficiency.", ctx)
+    assert not unsupported_yes_no("Yes, IELTS is accepted as proof of English proficiency for the University "
+                                  "of Trier.", ctx)
+
+
+def test_not_among_the_accepted_is_dropped_when_the_item_is_listed():
+    from src.retrieval.multipart import false_not_among
+
+    ctx = ("The following tests are accepted as proof of English proficiency:\n"
+           "- TOEFL (Code 9208): at least 80 points (internet based)\n"
+           "- Cambridge Certificate in Advanced English (CAE)")
+    assert false_not_among("The available sources do not include TOEFL among the accepted tests.", ctx)
+    assert not false_not_among("The available sources do not include Duolingo among the accepted tests.", ctx)
+    # a word that only occurs in an item's details does not make it listed
+    assert not false_not_among("The available sources do not include internet-based tests among the accepted "
+                               "tests.", ctx)
+    assert not false_not_among("The available sources do not include Chinese Literature among the accepted "
+                               "degrees.", ctx)
+
+
+def test_a_false_not_among_is_turned_around_with_the_source_line():
     from src.retrieval.multipart import grounded_text
-    context = ("The following tests are accepted as proof of English language proficiency:\n"
-               "- TOEFL (Code 9208): at least 80 points (internet based)")
-    answer = "Yes, TOEFL is accepted as proof of English language proficiency."
-    assert grounded_text(answer, context) == answer
-    # a test that is not in the context still loses its "Yes"
-    assert grounded_text("Yes, the Duolingo English Test is accepted as proof of English proficiency.", context) == ""
+
+    ctx = ("The following tests are accepted as proof of English proficiency:\n"
+           "- TOEFL (Code 9208): at least 80 points (internet based)\n"
+           "- Cambridge Certificate in Advanced English (CAE)")
+    assert grounded_text("The available sources do not include TOEFL among the accepted tests.", ctx) == \
+        "TOEFL is listed among the accepted tests: TOEFL (Code 9208): at least 80 points (internet based)."
+    # a real "not among" stays
+    assert grounded_text("The available sources do not include Duolingo among the accepted tests.", ctx) == \
+        "The available sources do not include Duolingo among the accepted tests."
 
 
-def test_a_capitalised_name_is_searched_as_a_keyword():
-    # 2026-11-30 "Who is Rettinger?" had no keyword: the question was lower-cased before spaCy,
-    # which then tagged "rettinger" ADJ
-    from src.retrieval.retrieval import _extract_keywords
-    assert _extract_keywords("Who is Rettinger?") == ["Rettinger"]
-    # keywords of ordinary words still do not depend on the casing
-    assert _extract_keywords("How can I apply?") == _extract_keywords("how can i apply?") == ["apply"]
+def test_not_among_gets_the_accepted_list_from_the_source():
+    # 2026-11-30 "Is Duolingo accepted?": the model wrote only the "not among" sentence
+    from src.retrieval.multipart import with_accepted_list
+
+    english = ("Proof of English language proficiency:\n"
+               "Applicants must prove their English language proficiency at level C1. The following tests are "
+               "accepted as proof of English proficiency. The test must have been taken within the last three years:\n"
+               "- TOEFL (Code 9208): at least 80 points (internet based)\n"
+               "- IELTS / IELTS Academic Online (total score of at least 6.5 points)\n"
+               "Applicants are exempt from providing above proof if at least one of the following conditions is met:\n"
+               "- a degree taught in English")
+    degrees = ("Bachelor's degree in one of the following subjects:\n"
+               "- computational linguistics (minimum grade 2.5)\n"
+               "- linguistics (minimum grade 2.3) with:\n  - at least 20 Credits in Computer Science")
+    answer = "The available sources do not include Duolingo among the accepted tests for English language proficiency."
+    assert with_accepted_list(answer, [degrees, english]) == (
+        answer + "\n\nThe following tests are accepted as proof of English proficiency. The test must have been "
+        "taken within the last three years:\n- TOEFL (Code 9208): at least 80 points (internet based)\n"
+        "- IELTS / IELTS Academic Online (total score of at least 6.5 points)")
+    answer = "The available sources do not include a Bachelor in history among the accepted degrees."
+    assert with_accepted_list(answer, [english, degrees]).endswith(
+        "Bachelor's degree in one of the following subjects:\n- computational linguistics (minimum grade 2.5)\n"
+        "- linguistics (minimum grade 2.3) with:\n  - at least 20 Credits in Computer Science")
+    # a list already there, or no "not among": unchanged
+    listed = answer + "\n- computational linguistics (minimum grade 2.5)"
+    assert with_accepted_list(listed, [degrees]) == listed
+    assert with_accepted_list("TOEFL is accepted.", [english]) == "TOEFL is accepted."
 
 
-def test_the_keyword_leg_gets_the_question_as_typed_and_the_embedding_the_lower_case():
-    from unittest.mock import MagicMock, patch
-    from src.retrieval.retrieval import retrieve
-    fusion = MagicMock()
-    fusion.retrieve.return_value = []
-    with patch("src.retrieval.retrieval._build_fusion_retriever", return_value=fusion):
-        retrieve(MagicMock(), "Who is Rettinger?", 4)
-    query_bundle = fusion.retrieve.call_args.args[0]
-    assert query_bundle.query_str == "Who is Rettinger?"
-    assert query_bundle.embedding_strs == ["who is rettinger?"]
+def test_a_list_split_over_two_chunks_is_merged():
+    from src.retrieval.multipart import with_accepted_list
+
+    lead = "The following tests are accepted as proof of English proficiency:"
+    first, second = f"{lead}\n- TOEFL: at least 80 points", f"{lead}\n- IELTS: at least 6.5 points\n- UNIcert III"
+    out = with_accepted_list("The available sources do not include Duolingo among the accepted tests.", [first, second])
+    assert out.endswith(f"{lead}\n- TOEFL: at least 80 points\n- IELTS: at least 6.5 points\n- UNIcert III")
 
 
-def test_without_a_close_chunk_the_chunks_the_reranker_rates_relevant_are_kept():
-    # 2026-12-07 "how to apply": the four application-page chunks the reranker put first were at
-    # 0.451-0.467 and the question got no answer
-    relevant = [NodeWithScore(node=TextNode(text=t, metadata={"category": "admission",
-                                                              VECTOR_DISTANCE_METADATA_KEY: d}), score=s)
-                for t, d, s in [("PORTA", 0.451, 2.63), ("upload", 0.459, 1.64)]]
-    unrelated = NodeWithScore(node=TextNode(text="re-registration", metadata={
-        "category": "admission", VECTOR_DISTANCE_METADATA_KEY: 0.463}), score=-10.2)
-    assert _filter_reranked_nodes([*relevant, unrelated], QueryBundle("how to apply")) == relevant
+# --- 2026-12-01: "i am a student from india. I want to apply for nlp. what is the procedure?" ---
+
+CHECKLIST_ANSWER = (
+    "Upload the required documents:\n"
+    "  - Tabular resume (gap free)\n"
+    " - APS Certificate for applicants from China, Vietnam and India\n"
+    "  - For applicants from Pakistan: Ensure all certificates show the HEC stamp\n"
+    "  - For applicants to Master of Data Science and Applied Statistics: Motivation letter")
 
 
-def test_a_close_chunk_is_not_joined_by_distant_well_rated_chunks():
-    # the rescue only applies when no chunk is close: otherwise the filter is unchanged
-    close = _node("requirements", 0.415)
-    distant = NodeWithScore(node=TextNode(text="admission", metadata={
-        "category": "admission", VECTOR_DISTANCE_METADATA_KEY: 0.47}), score=5.0)
-    assert _filter_reranked_nodes([close, distant], QueryBundle("accepted?")) == [close]
+def test_items_for_other_countries_and_programmes_are_dropped():
+    from src.retrieval.multipart import without_other_groups
+
+    out = without_other_groups(CHECKLIST_ANSWER, "i am a student from india. I want to apply for nlp.")
+    assert out == ("Upload the required documents:\n  - Tabular resume (gap free)\n"
+                   "  - APS Certificate for applicants from China, Vietnam and India")
+    # no country given: every country item stays
+    assert "Pakistan" in without_other_groups(CHECKLIST_ANSWER, "how do I apply?")
+    assert "Data Science" not in without_other_groups(CHECKLIST_ANSWER, "how do I apply?")
+    # a nationality, and a question about that programme
+    out = without_other_groups(CHECKLIST_ANSWER, "I am Pakistani, how do I apply to the Master of Data Science "
+                                                 "and Applied Statistics?")
+    assert "APS" not in out and "Pakistan" in out and "Data Science" in out
+
+
+def test_a_page_the_answer_points_to_is_linked():
+    from src.retrieval.multipart import referenced_links
+
+    india = "https://www.uni-trier.de/en/studium/bewerbung/application-english-taught-master-etm/applicants-with-bachelor-from-india"
+    hit = SourceHit(text=f"Q: I completed my Bachelor course in India, are there any special requirements?\n"
+                         f"A: Yes there are. Please check out our website for applicants who completed the Bachelor "
+                         f"in India ({india}).\nQ: How can I apply?\nA: First you need to register in PORTA "
+                         f"(https://porta-system.uni-trier.de/start).",
+                    source="faq", distance=1.0, category="admission", url="https://www.uni-trier.de/faq")
+    answer = ("First, you need to register in PORTA.\nFor more detailed information, please visit the website "
+              "for applicants who completed their Bachelor in India.")
+    assert referenced_links(answer, [hit]) == [india]     # PORTA: no "visit / website" sentence
+
+
+def test_removing_a_url_keeps_the_indent_of_a_nested_item():
+    from src.retrieval.retrieval import _strip_urls_from_text
+
+    answer = ("- Upload the documents:\n  - Tabular resume\n"
+              "  - APS Certificate for applicants from India (https://www.uni-trier.de/india)")
+    assert _strip_urls_from_text(answer).splitlines()[-1] == "  - APS Certificate for applicants from India"
+
+
+# 2026-12-07: "Is it possible to complete the degree in English?" in an email about the NLP master's
+from src.retrieval.multipart import SUBQUESTION_NOT_ANSWERED, search_text, without_absence_no  # noqa: E402
+
+
+def test_search_text_names_the_programme_for_a_vague_item():
+    message = "Is it possible to complete the degree in English? I am interested in your Masters of NLP."
+    assert search_text("Is it possible to complete the degree in English?", message) == \
+        "Is it possible to complete the Natural Language Processing degree in English?"
+
+
+def test_search_text_leaves_other_items_unchanged():
+    nlp_message = "I want to apply for Natural Language Processing."
+    # the message does not name the programme
+    assert search_text("Is the degree taught in English?", "Is the degree taught in English?") == \
+        "Is the degree taught in English?"
+    # the item already names it, or says nothing vague
+    assert search_text("Is NLP taught in English?", nlp_message) == "Is NLP taught in English?"
+    assert search_text("When is the application deadline?", nlp_message) == "When is the application deadline?"
+    # the thesis / certificate, not the programme
+    assert search_text("How long is the master's thesis?", nlp_message) == "How long is the master's thesis?"
+    assert search_text("When do I get the degree certificate?", nlp_message) == \
+        "When do I get the degree certificate?"
+
+
+def test_no_resting_on_silent_sources_is_not_covered():
+    assert without_absence_no(
+        "No. The available sources do not mention the possibility of completing the degree in English."
+    ) == SUBQUESTION_NOT_ANSWERED
+    # more follows: only the "No." goes
+    assert without_absence_no(
+        "No. The sources do not mention a fee waiver. Semester fees are 300 euros."
+    ) == "The sources do not mention a fee waiver. Semester fees are 300 euros."
+
+
+def test_a_real_no_stays():
+    for reply in ("No. The programme requires physical, in-person attendance.",
+                  "No, the programme is not offered part-time.",
+                  "The available sources do not mention a deadline extension."):
+        assert without_absence_no(reply) == reply
+
+
+def test_url_strip_drops_the_dangling_available_clause():
+    from src.retrieval.retrieval import _strip_urls_from_text
+
+    answer = ("The modules can be found in the study plan, which is available at "
+              "<https://www.uni-trier.de/fileadmin/plan.pdf>. Other text.")
+    assert _strip_urls_from_text(answer) == "The modules can be found in the study plan. Other text."
+    # without a URL nothing changes
+    assert _strip_urls_from_text("The study plan, which is available.") == "The study plan, which is available."
+
+
+def test_search_text_skips_a_describing_programme_word():
+    message = "I am interested in your Masters of NLP."
+    assert search_text("Where can the programme structure / modules be found online?", message) == \
+        "Where can the programme structure / modules be found online?"
+
+
+def test_yes_on_language_of_instruction_is_kept():
+    from src.retrieval.multipart import unsupported_yes_no
+
+    page = ("Natural Language Processing (Master): degree program natural language processing (master) | "
+            "Length of study: 4 semester | Type: Master of Science | Language of instruction: English")
+    assert not unsupported_yes_no("Yes, it is possible to complete the degree in English.", page)
+    # another programme's English-taught heading does not support it
+    ieep = "English taught Master's courses – International Economics and Public Policy (Master of Arts): ..."
+    assert unsupported_yes_no("Yes, it is possible to complete the degree in English.", ieep)
+    # a claim about something more than the language of the programme still needs the one-line rule
+    assert unsupported_yes_no("Yes, the thesis can be written in English.", page)
+    assert unsupported_yes_no("Yes, the degree can be completed in German.", page)
+
+
+def test_search_text_skips_the_programme_after_a_preposition():
+    message = "I want to apply for Natural Language Processing."
+    for item in ("Would a Bachelor's degree completed in English count as proof of English proficiency for the programme?",
+                 "What is the percentage of coding subjects taught through the program?"):
+        assert search_text(item, message) == item
+    assert search_text("Is the program offered part-time?", message) == \
+        "Is the Natural Language Processing program offered part-time?"

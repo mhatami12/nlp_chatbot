@@ -27,7 +27,20 @@ class Settings(BaseSettings):
     chunk_overlap: int = 50
     default_k: int = 4
     max_retrieval_distance: float = 0.45
-    rerank_rescue_min_score: float = 1.0
+    # relevance of a reranked chunk (src/retrieval/postprocessors.py RelevancePostprocessor): kept
+    # when the cross-encoder scores it at least min_rerank_score, or its vector distance is at most
+    # confident_max_distance. Measured 2026-11-26 on the 300 test questions + 21 paraphrases vs 40
+    # off-topic questions: in-scope 309/321 kept, off-topic 4/40 (the distance-only rule: 310 / 13)
+    min_rerank_score: float = -5.0
+    # at most this many augmented email Q&A chunks (scripts/augment_email_qa.py) among the k results:
+    # they are answers to individual students and complement the official pages; uncapped they took
+    # all k slots for eligibility questions and the programme page with the rule was lost (2026-11-26)
+    max_augmented_hits: int = 1
+    # augmented chunks allowed among the candidates that go to the reranker (per search leg)
+    max_augmented_candidates: int = 8
+    # German chunks get an English companion chunk at ingestion (src/ingestion/translation.py)
+    translate_german_chunks: bool = True
+    confident_max_distance: float = 0.40
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     rerank_candidate_pool_size: int = 25
     programme_page_url: str = "https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii/faecher/computerlinguistik-und-digital-humanities/studium/studienangebot/natural-language-processing-master"

@@ -9,6 +9,8 @@ for _name, _value in {
     "CHATBOT_LLM_API_BASE": "http://vllm.test:8010/v1",
     "CHATBOT_LLM_API_KEY": "sk-test",
     "CHATBOT_LLM_API_MODEL": "test-model",
+    # no translation calls to a model in tests (src/ingestion/translation.py has its own tests)
+    "CHATBOT_TRANSLATE_GERMAN_CHUNKS": "false",
 }.items():
     os.environ.setdefault(_name, _value)
 

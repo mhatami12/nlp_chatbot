@@ -17,8 +17,11 @@ from src.chunking.chunking import extract_mandatory_module_entries
 from src.config import settings
 from src.llm.model_provider import _resolve_device
 from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, ChatPrompt, build_prompt
+from src.retrieval.accepted_items import list_question
+from src.retrieval.conflicts import conflicting_pages, with_conflict_note
 from src.retrieval.multipart import (
     NOTHING_COVERED_TEXT,
+    _SENTENCE_BOUNDARY,
     answer_multipart,
     quote_relevant_context,
     decompose_question,
@@ -26,12 +29,16 @@ from src.retrieval.multipart import (
     is_multipart,
     merge_hits,
     retrieve_contexts,
+    with_accepted_list,
+    without_absence_no,
+    without_other_groups,
 )
 from src.utils import pipeline_log
 from src.retrieval.postprocessors import (
     VECTOR_DISTANCE_METADATA_KEY,
     CategoryFilterPostprocessor,
     DistanceThresholdPostprocessor,
+    RelevancePostprocessor,
     _detect_question_categories,
 )
 from src.vectordb.chroma_client import build_llamaindex_vector_index
@@ -460,6 +467,30 @@ def _drop_bare_url(match: re.Match) -> str:
 _SOURCE_LINE = re.compile(r"^\s*Source:\s")
 
 
+# The label put on a semester's own period at ingestion (src/ingestion/structured_html.py). A
+# sentence repeating it is about when the semester runs, never an answer: 2026-11-23 "When does the
+# application period for the summer semester end?" began "... ends on September 30th, which is the
+# end of the semester and not an application deadline" before giving the real deadlines.
+_SEMESTER_PERIOD_ECHO = re.compile(r"not an application deadline", re.IGNORECASE)
+
+
+def _strip_semester_period_sentences(answer: str) -> str:
+    lines = []
+    for line in answer.split("\n"):
+        if not _SEMESTER_PERIOD_ECHO.search(line):
+            lines.append(line)
+            continue
+        kept = [s for s in _SENTENCE_BOUNDARY.split(line) if not _SEMESTER_PERIOD_ECHO.search(s)]
+        if kept:
+            lines.append(" ".join(kept))
+    return "\n".join(lines).strip() or answer
+
+
+_DANGLING_AVAILABLE = re.compile(
+    r",?\s+(?:which|that)\s+(?:is|are)\s+(?:available|accessible)(?:\s+online)?(?=[.!?])",
+    re.IGNORECASE)
+
+
 def _strip_urls_from_text(answer: str) -> str:
     """Removes URLs from the answer text; "Source: <url>" lines stay (they become chips)."""
     lines = []
@@ -474,9 +505,15 @@ def _strip_urls_from_text(answer: str) -> str:
             continue
         # only lines that had a URL: brackets left empty, double spaces, ", ." after the cut
         cleaned = re.sub(r"\(\s*\)", "", cleaned)
-        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+        # double spaces inside the line, not the indent of a nested list item ("  - APS Certificate
+        # ... (url)" became " - APS ...", one step out of its list, 2026-12-01)
+        indent = cleaned[:len(cleaned) - len(cleaned.lstrip(" \t"))]
+        cleaned = indent + re.sub(r"[ \t]{2,}", " ", cleaned[len(indent):])
         cleaned = re.sub(r"\s+([.,;:!?)])", r"\1", cleaned)
         cleaned = re.sub(r"[,;:]+(?=[.!?])", "", cleaned).rstrip()
+        # "the study plan, which is available at <url>." left "..., which is available."
+        # (2026-12-07): the clause only pointed at the link, which is a chip now
+        cleaned = _DANGLING_AVAILABLE.sub("", cleaned)
         logger.info("URL guard: %r -> %r", line[:160], cleaned[:160])
         if line.strip() and not cleaned.strip(" -*•:"):
             continue                                      # the line was only a URL
@@ -522,30 +559,48 @@ class ChromaKeywordRetriever(BaseRetriever):
             node = TextNode(id_=doc_id, text=text, metadata=metadata or {})
             scored_nodes.append(NodeWithScore(node=node, score=float(match_strength)))
         scored_nodes.sort(key=lambda n: n.score, reverse=True)
-        kept = scored_nodes[: self._similarity_top_k]
-        pipeline_log.step(
-            pipeline_log.KEYWORD_SEARCH,
-            f"KEYWORD SEARCH (words of the question in the chunk text) - {len(scored_nodes)} chunk(s) found, "
-            f"{time.monotonic() - started:.2f}s",
-            [f"query: {query_bundle.query_str!r}",
-             f"keywords: {keywords}",
-             f"score = how often the keywords occur in the chunk: higher = better "
-             f"(the best {len(kept)} go to step 4, the first {min(len(kept), pipeline_log.SHOWN_CHUNKS)} are shown)"]
-            + [pipeline_log.chunk_line(i, f"score {n.score:>3.0f}", n.node.metadata, n.node.get_content())
-               for i, n in enumerate(kept[:pipeline_log.SHOWN_CHUNKS], 1)],
-        )
-        return kept
+        scored_nodes = diverse_candidates(scored_nodes, self._similarity_top_k)
+        logger.info("score_node (keyword leg, %d node(s)):%s", len(scored_nodes), _format_scored_nodes(scored_nodes))
+        return scored_nodes
+
+
+_CANDIDATE_OVERFETCH = 3
+
+
+def diverse_candidates(nodes: list[NodeWithScore], limit: int) -> list[NodeWithScore]:
+    """The best node of each dedupe_key, at most settings.max_augmented_candidates augmented
+    ones, `limit` in all (input best first).
+
+    The paraphrases of one e-mail question (up to ~15 per question, all with the same dedupe_key)
+    sit close together in the embedding space: 2026-11-30 the 25 vector candidates for an
+    eligibility e-mail were all augmented chunks, so the official "Prerequisites" section never
+    reached the reranker (the max_augmented_hits cap only applies after it)."""
+    kept, seen, augmented = [], set(), 0
+    for node in nodes:
+        metadata = node.node.metadata or {}
+        key = metadata.get("dedupe_key") or node.node.node_id
+        if key in seen:
+            continue
+        if metadata.get("augmented"):
+            if augmented >= settings.max_augmented_candidates:
+                continue
+            augmented += 1
+        seen.add(key)
+        kept.append(node)
+        if len(kept) == limit:
+            break
+    return kept
 
 
 class VectorDistanceTaggingRetriever(BaseRetriever):
 
     def __init__(self, index: VectorStoreIndex, similarity_top_k: int):
-        self._inner = VectorIndexRetriever(index=index, similarity_top_k=similarity_top_k)
+        self._top_k = similarity_top_k
+        self._inner = VectorIndexRetriever(index=index, similarity_top_k=similarity_top_k * _CANDIDATE_OVERFETCH)
         super().__init__()
 
     def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
-        started = time.monotonic()
-        nodes = self._inner.retrieve(query_bundle)
+        nodes = diverse_candidates(self._inner.retrieve(query_bundle), self._top_k)
         for node in nodes:
             # ChromaVectorStore encodes similarity as exp(-distance); invert it
             # back to the real distance (see DistanceThresholdPostprocessor).
@@ -596,21 +651,25 @@ def _rerank_nodes(question: str, nodes: list[NodeWithScore], top_n: int) -> list
     started = time.monotonic()
     scores = _reranker.predict(pairs, show_progress_bar=False)
     reranked = sorted(zip(nodes, scores), key=lambda pair: pair[1], reverse=True)
-    pipeline_log.step(
-        pipeline_log.RERANK,
-        f"RERANK (cross-encoder {settings.reranker_model}) - {len(pairs)} candidate(s), best {top_n} kept, "
-        f"{time.monotonic() - started:.2f}s",
-        [f"question: {question!r}",
-         "score = how well the chunk answers the question, read together with it: higher = better "
-         "(KEPT = goes to step 6)"]
-        + [pipeline_log.chunk_line(i, f"score {float(score):>6.2f}", node.node.metadata, node.node.get_content(),
-                                   mark="KEPT" if i <= top_n else "")
-           for i, (node, score) in enumerate(reranked, 1)],
-    )
-    return [
-        NodeWithScore(node=node.node, score=float(score))
-        for node, score in reranked[:top_n]
-    ]
+    # one chunk per dedupe key: a German chunk and its English companion (the companion's
+    # dedupe_key is the original's id), or the paraphrases of one curated question, would otherwise
+    # fill the k slots with the same content
+    kept, seen, augmented = [], set(), 0
+    for node, score in reranked:
+        metadata = node.node.metadata or {}
+        key = metadata.get("dedupe_key") or node.node.node_id
+        if key in seen:
+            continue
+        if metadata.get("augmented"):
+            # augmented email Q&A complements the official pages, it must not crowd them out
+            if augmented >= settings.max_augmented_hits:
+                continue
+            augmented += 1
+        seen.add(key)
+        kept.append(NodeWithScore(node=node.node, score=float(score)))
+        if len(kept) == top_n:
+            break
+    return kept
 
 
 def _node_to_source_hit(node_with_score: NodeWithScore) -> SourceHit:
@@ -625,46 +684,19 @@ def _node_to_source_hit(node_with_score: NodeWithScore) -> SourceHit:
         category=metadata.get("category", "general"),
         url=metadata.get("url", ""),
         chunk_id=node_with_score.node.node_id or "",
+        note=metadata.get("source_note", ""),
+        scope=metadata.get("scope", ""),
     )
 
 
 def _filter_reranked_nodes(nodes: list[NodeWithScore], query_bundle: QueryBundle) -> list[NodeWithScore]:
-
-    after_distance = DistanceThresholdPostprocessor(
-        max_distance=settings.max_retrieval_distance
-    ).postprocess_nodes(nodes, query_bundle)
-    rescued = not after_distance and any(
-        (n.score or 0.0) >= settings.rerank_rescue_min_score for n in nodes)
-    if rescued:
-        after_distance = [n for n in nodes if (n.score or 0.0) >= settings.rerank_rescue_min_score]
-    kept = CategoryFilterPostprocessor().postprocess_nodes(after_distance, query_bundle)
-
-    categories = _detect_question_categories(query_bundle.query_str)
-    kept_ids = {id(n) for n in kept}
-    near_ids = {id(n) for n in after_distance}
-    lines = [f"distance threshold: chunks above {settings.max_retrieval_distance} are dropped "
-             "(dist '-' = found by keyword only, always kept)",
-             f"categories of the question: {categories or 'none (no category filter)'}"]
-    if rescued:
-        lines.append(f"no chunk within {settings.max_retrieval_distance}: the chunks with rerank score >= "
-                     f"{settings.rerank_rescue_min_score} are used instead")
-    for i, n in enumerate(nodes, 1):
-        distance = n.node.metadata.get(VECTOR_DISTANCE_METADATA_KEY)
-        if id(n) in kept_ids:
-            mark = "KEPT"
-        elif id(n) not in near_ids:
-            mark = "DIST"
-        else:
-            mark = "CAT"
-        category = n.node.metadata.get("category", "general")
-        lines.append(pipeline_log.chunk_line(
-            i, f"{pipeline_log.distance_text(n.node.metadata, VECTOR_DISTANCE_METADATA_KEY)} | "
-               f"rerank {(n.score or 0.0):5.2f} | category {category}",
-            n.node.metadata, n.node.get_content(), mark=mark))
-    lines.append("KEPT = in the context for the model, DIST = dropped: too far, CAT = dropped: other category")
-    pipeline_log.step(pipeline_log.FILTER,
-                      f"FILTER (distance threshold, then category) - {len(kept)} chunk(s) go to the model", lines)
-    return kept
+    # distance threshold first, category filter second: the category filter falls back to all
+    # nodes only when none matches, so filtering by category first could keep only matching but
+    # distant chunks and drop the one close chunk ("Is TOEFL accepted?" was filtered to
+    # "admission" and lost the English proficiency page at distance 0.415, 2026-11-22)
+    # relevance (cross-encoder score, or a very close vector distance) first, category filter second
+    nodes = RelevancePostprocessor().postprocess_nodes(nodes, query_bundle)
+    return CategoryFilterPostprocessor().postprocess_nodes(nodes, query_bundle)
 
 
 def retrieve(
@@ -696,6 +728,39 @@ def retrieve(
 
     hits = [_node_to_source_hit(n) for n in nodes]
     return hits, categories_used
+
+
+# A long e-mail-like message with no "?" sub-questions: its background (interests, motivation)
+# outweighs the actual request in the embedding. Load test id 2 (2026-11-30, "I have a Bachelor's
+# degree in Chinese Literature ... I would like to know if I am eligible") retrieved the
+# programme's "Competences" and "Course content" sections instead of its "Prerequisites".
+LONG_MESSAGE_CHARS = 300
+_REQUEST_CUE = re.compile(
+    r"\?|\b(?:would like to (?:know|ask|inquire|enquire)|wanted to (?:know|ask)|want to (?:know|ask)"
+    r"|wonder(?:ing)?|inquir|enquir|could you|can you|please (?:let|tell|advise|confirm|inform)"
+    r"|let me know|whether|am i eligible|eligib)",
+    re.IGNORECASE,
+)
+_MESSAGE_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+
+
+def request_sentences(message: str) -> str:
+    """The sentences of a long message that ask for something ("" for a short message)."""
+    if len(message) < LONG_MESSAGE_CHARS:
+        return ""
+    sentences = [s.strip() for s in _MESSAGE_SENTENCE.split(" ".join(message.split()))]
+    asking = [s for s in sentences if _REQUEST_CUE.search(s)]
+    return " ".join(asking) if asking and len(asking) < len(sentences) else ""
+
+
+def _focused_first(focused: list[SourceHit], general: list[SourceHit], limit: int) -> list[SourceHit]:
+    merged, seen = [], set()
+    for hit in [*focused, *general]:
+        key = hit.chunk_id or (hit.url, hit.text)
+        if key not in seen:
+            seen.add(key)
+            merged.append(hit)
+    return merged[:limit]
 
 
 def _chat(prompt: ChatPrompt) -> str:
@@ -749,20 +814,39 @@ def answer_question(
             settings.multipart_k_per_subquestion,
             settings.multipart_max_subquestions,
             fallback_hits=general_hits,
+            message=question,
         )
         # the situation described before the questions (visa delay, planned modules, ...)
         preface_hits = retrieve(collection, preface, settings.multipart_k_per_subquestion)[0] if preface else []
         hits = merge_hits(sub_questions, list(general_hits) + list(preface_hits))
     else:
         sub_questions = []
+        focus = request_sentences(question)
+        if focus:
+            # what the message asks for first, then the whole message's best chunks (k + 2 in
+            # all, so the background's sources are not all pushed out)
+            k_used = k or settings.default_k
+            focused_hits = retrieve(collection, focus, k_used)[0]
+            logger.info("Long message: also searched with its request sentences %r (%d hit(s))",
+                        focus, len(focused_hits))
+            hits = _focused_first(focused_hits, hits, k_used + 2)
+        if not hits:
+            # "Is Duolingo accepted?": nothing names the item - retrieve the accepted items of its kind
+            # so the answer can say it is not among them and name those that are (accepted_items.py)
+            fallback = list_question(question, _chat)
+            if fallback:
+                hits = retrieve(collection, fallback, k)[0]
+                logger.info("Retrieved the accepted items with %r: %d hit(s)", fallback, len(hits))
 
     if not hits:
-        pipeline_log.step(pipeline_log.ANSWER, "ANSWER - the model was not asked",
-                          [f"no chunk passed step 6 (distance threshold {settings.max_retrieval_distance}): "
-                           "the default answer with the study advisor's contact is given"])
+        logger.info(
+            "No chunk was relevant enough (rerank score >= %.1f or distance <= %.2f); declining to answer: %r",
+            settings.min_rerank_score, settings.confident_max_distance,
+            question,
+        )
         return AnswerResult(
             answer=NO_RELEVANT_CONTEXT_ANSWER,
-            prompt="[No chunk was relevant enough to pass the distance threshold; the LLM was not queried.]",
+            prompt="[No chunk was relevant enough (rerank score / distance); the LLM was not queried.]",
             sources=[],
             categories_used=categories_used,
         )
@@ -779,7 +863,9 @@ def answer_question(
         answer = _strip_fabricated_ects_conversion(answer)
         answer = _strip_false_acknowledgment_of_user_details(answer, question)
         # The mandatory-module guard rebuilds the WHOLE answer, so it only runs for single
-        # questions.
+        # questions; the grace-period guard checks the whole-question rank-#1 hit.
+        answer = _ensure_related_entry_facts_included(answer, general_hits)
+        answer = without_other_groups(answer, question)
         answer = _expand_semester_abbreviations(answer)
         answer = _strip_urls_from_text(answer)
         prompt_text = "\n\n".join(p.as_text() for p in prompts_sent)
@@ -787,7 +873,7 @@ def answer_question(
                           ["final answer:", *answer.splitlines()])
     else:
         chat_prompt = build_prompt(question, hits)
-        raw_answer = _chat(chat_prompt)
+        raw_answer = without_absence_no(_chat(chat_prompt))
         if SUBQUESTION_NOT_ANSWERED in raw_answer:
             # clearly relevant context but no literal answer: quote it (see multipart.py)
             raw_answer = quote_relevant_context(question, hits, _chat) or raw_answer
@@ -802,6 +888,8 @@ def answer_question(
         if not answer:
             grounding.append("nothing grounded left: the 'not covered' answer is given")
         answer = answer or NOTHING_COVERED_TEXT
+        answer = with_accepted_list(answer, [hit.text for hit in hits])
+        answer = without_other_groups(answer, question)
         answer = _strip_fabricated_amounts(hits, answer)
         answer = _strip_fabricated_ects_conversion(answer)
         answer = _strip_false_acknowledgment_of_user_details(answer, question)
@@ -812,6 +900,12 @@ def answer_question(
         pipeline_log.step(pipeline_log.ANSWER, "ANSWER",
                           ["model's answer:", *raw_answer.splitlines(), "", *grounding, "",
                            "final answer:", *answer.splitlines()])
+
+    answer = _strip_semester_period_sentences(answer)
+    # two official pages with different dates for the same thing: name both and ask the user
+    # to verify (after the URL stripping above, so the two links stay; see conflicts.py)
+    if answer != NOTHING_COVERED_TEXT:
+        answer = with_conflict_note(answer, conflicting_pages(question, answer, hits, _chat))
 
     return AnswerResult(
         answer=answer,

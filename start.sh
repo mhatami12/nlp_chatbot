@@ -21,6 +21,15 @@ if [ -f .env ]; then
   done
 fi
 
+# The app's port: PORT from the shell first, then CHATBOT_PORT from .env, else 8000.
+if [ -z "${PORT:-}" ] && [ -f .env ]; then
+  line="$(grep -E "^CHATBOT_PORT=" .env | tail -n 1 || true)"
+  if [ -n "$line" ]; then
+    PORT="${line#*=}"
+    PORT="${PORT%\"}"; PORT="${PORT#\"}"
+  fi
+fi
+
 extra=()
 for arg in "$@"; do
   if [ "$arg" = "--reload" ]; then
