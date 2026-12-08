@@ -14,3 +14,21 @@ def test_chroma_embedding_function_is_loaded_on_the_cpu_by_default():
     assert ef.normalize_embeddings is True
     assert ef._model is None
     embeddings.get_embedding_function.cache_clear()
+
+
+def test_query_embedding_model_is_float16_on_a_gpu_and_float32_otherwise():
+    # 2026-12-04: on the 2080 Ti next to vLLM (75%) only about 2.5 GB are free; bge-m3 in
+    # float32 takes about 2.2 GB, in float16 about 1.1 GB
+    import torch
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    for device, expected in (("cuda", {"model_kwargs": {"torch_dtype": torch.float16}}),
+                             ("cuda:0", {"model_kwargs": {"torch_dtype": torch.float16}}),
+                             ("cpu", {}), ("mps", {})):
+        with patch.object(embeddings, "HuggingFaceEmbedding") as hf, \
+                patch.object(embeddings, "Settings", SimpleNamespace(embed_model=None)):
+            embeddings.configure_llamaindex_embed_model(device)
+        kwargs = hf.call_args.kwargs
+        assert kwargs["device"] == device
+        assert {k: v for k, v in kwargs.items() if k == "model_kwargs"} == expected

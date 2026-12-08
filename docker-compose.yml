@@ -13,5 +13,5 @@ services:
     volumes:
       - ./var:/app/var
     ports:
-      - "8000:8000"
+      - "${CHATBOT_PORT:-8000}:8000"
     restart: unless-stopped

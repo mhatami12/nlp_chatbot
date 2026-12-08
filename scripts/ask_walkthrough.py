@@ -55,7 +55,7 @@
 #   │     _strip_fabricated_amounts() :294, _strip_fabricated_ects_conversion() :347,
 #   │     _strip_false_acknowledgment_of_user_details() :418,
 #   │     _ensure_mandatory_module_list_complete() :463 (single only),
-#   │     _ensure_related_entry_facts_included() :508, _expand_semester_abbreviations() :570,
+#   │     _expand_semester_abbreviations() :570,
 #   │     _strip_urls_from_text() :610
 #   ├─ _select_primary_source()              src/api/routes/ask.py:73 -> _score_primary_source_candidate() :41
 #   │                                        (no chip for multi-part or NOTHING_COVERED_TEXT answers)
@@ -372,14 +372,13 @@ print("all links:", sq.source_urls or "(none)", f"(min support {MIN_SUPPORT})")
 # %% [12] MULTI - answer guards, in answer_question's order  src/retrieval/retrieval.py:911 (multi-part branch)
 assert MULTI
 from src.retrieval.retrieval import (
-    _expand_semester_abbreviations, _ensure_related_entry_facts_included, _strip_fabricated_amounts,
+    _expand_semester_abbreviations, _strip_fabricated_amounts,
     _strip_fabricated_ects_conversion, _strip_false_acknowledgment_of_user_details, _strip_urls_from_text)
 
 for name, guard in [
     ("_strip_fabricated_amounts", lambda a: _strip_fabricated_amounts(hits, a)),
     ("_strip_fabricated_ects_conversion", lambda a: _strip_fabricated_ects_conversion(a)),
     ("_strip_false_acknowledgment_of_user_details", lambda a: _strip_false_acknowledgment_of_user_details(a, QUESTION)),
-    ("_ensure_related_entry_facts_included", lambda a: _ensure_related_entry_facts_included(a, general_hits)),
     ("_expand_semester_abbreviations", lambda a: _expand_semester_abbreviations(a)),
     ("_strip_urls_from_text", lambda a: _strip_urls_from_text(a)),
 ]:
@@ -396,7 +395,7 @@ assert not MULTI, "multi-part question -> cells 6-12"
 from src.prompts.prompts import SUBQUESTION_NOT_ANSWERED, build_prompt
 from src.retrieval.multipart import NOTHING_COVERED_TEXT, grounded_lines
 from src.retrieval.retrieval import (
-    _chat, _ensure_mandatory_module_list_complete, _ensure_related_entry_facts_included, _expand_semester_abbreviations,
+    _chat, _ensure_mandatory_module_list_complete, _expand_semester_abbreviations,
     _strip_urls_from_text,
     _strip_fabricated_amounts, _strip_fabricated_ects_conversion, _strip_false_acknowledgment_of_user_details)
 
@@ -417,7 +416,6 @@ for name, guard in [
     ("_strip_fabricated_ects_conversion", lambda a: _strip_fabricated_ects_conversion(a)),
     ("_strip_false_acknowledgment_of_user_details", lambda a: _strip_false_acknowledgment_of_user_details(a, QUESTION)),
     ("_ensure_mandatory_module_list_complete", lambda a: _ensure_mandatory_module_list_complete(QUESTION, hits, a)),
-    ("_ensure_related_entry_facts_included", lambda a: _ensure_related_entry_facts_included(a, hits)),
     ("_expand_semester_abbreviations", lambda a: _expand_semester_abbreviations(a)),
     ("_strip_urls_from_text", lambda a: _strip_urls_from_text(a)),
 ]:

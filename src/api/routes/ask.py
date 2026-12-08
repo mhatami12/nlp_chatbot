@@ -2,11 +2,11 @@ import logging
 import re
 import time
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
+from src.api.rate_limit import limit_questions
 from src.api.schemas import AskRequest, AskResponse, PrimarySource
 from src.config import settings
-from src.ingestion.ingestion import ensure_ingested
 from src.retrieval.multipart import (
     MAX_SOURCE_LINKS,
     NOTHING_COVERED_TEXT,
@@ -218,7 +218,7 @@ def _answer(query: str, k: int, history: list[dict] | None = None) -> AskRespons
         if programme_name_left_out:
             logger.info("Programme name after 'apply' left out: %r -> %r", corrected_query, retrieval_query)
         try:
-            result = answer_question(collection, retrieval_query, k)
+            result = answer_question(collection, retrieval_query, k, search_query=rewritten.retrieval)
         except EmptyCollectionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -258,7 +258,7 @@ def _answer(query: str, k: int, history: list[dict] | None = None) -> AskRespons
     return ask_response
 
 
-@router.post("/ask", response_model=AskResponse)
+@router.post("/ask", response_model=AskResponse, dependencies=[Depends(limit_questions)])
 def ask(request: AskRequest) -> AskResponse:
     logger.info(
         "Received /ask request: query=%r k=%d use_category_filter=%s",

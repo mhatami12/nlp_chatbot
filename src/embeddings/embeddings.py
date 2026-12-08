@@ -1,6 +1,7 @@
 
 from functools import lru_cache
 
+import torch
 from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
 from llama_index.core import Settings
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
@@ -44,12 +45,13 @@ def get_embedding_function() -> SentenceTransformerEmbeddingFunction:
 
 
 def configure_llamaindex_embed_model(device: str) -> None:
-
+    gpu_kwargs = {"model_kwargs": {"torch_dtype": torch.float16}} if device.startswith("cuda") else {}
     Settings.embed_model = HuggingFaceEmbedding(
         model_name="BAAI/bge-m3",
         device=device,
         normalize=True,
         cache_folder=str(settings.cache_dir / "huggingface" / "hub"),
+        **gpu_kwargs,
     )
 
 

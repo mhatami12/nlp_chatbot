@@ -278,26 +278,36 @@ def test_ensure_ingested_runs_when_empty(tmp_path):
     assert result == fake_result
 
 
-def test_ensure_ingested_rebuilds_legacy_chunk_strategy(tmp_path):
-    fake_result = ingestion.IngestionResult(documents=1, chunks=2)
+def test_ensure_ingested_only_warns_about_a_legacy_chunk_strategy(tmp_path, caplog):
+    # the collection is shared: an automatic rebuild would wipe it (manual Q&A included)
     legacy = {"source": "x", "chunk_strategy": "legacy_v1"}
-    with patch("src.ingestion.ingestion.run_ingestion", return_value=fake_result) as mock_run:
+    with patch("src.ingestion.ingestion.run_ingestion") as mock_run:
         result = ingestion.ensure_ingested(FakeCollection(n=5, metadata=legacy), tmp_path)
 
-    mock_run.assert_called_once()
-    assert result == fake_result
-
-
-def test_ensure_ingested_keeps_existing_collection_when_refresh_sources_unavailable(tmp_path):
-    legacy = {"source": "x", "chunk_strategy": "legacy_v1"}
-    with patch(
-        "src.ingestion.ingestion.run_ingestion",
-        side_effect=ingestion.RemoteSourcesUnavailableError("blocked"),
-    ) as mock_run:
-        result = ingestion.ensure_ingested(FakeCollection(n=5, metadata=legacy), tmp_path)
-
-    mock_run.assert_called_once()
+    mock_run.assert_not_called()
     assert result is None
+    assert "older chunk strategy" in caplog.text
+
+
+def test_ensure_ingested_only_warns_about_a_category_drift(tmp_path, monkeypatch, caplog):
+    # 2026-11-22: a server with an older data_sources.yaml saw a drift and wiped the shared
+    # collection with several parallel rebuilds
+    sources_file = _write_sources_yaml(tmp_path, "  - url: https://example.com/svp\n    category: programs\n")
+    monkeypatch.setattr(ingestion.settings, "data_sources_file", sources_file)
+    collection = FakeCollection(n=5, chunks_by_url={"https://example.com/svp": [{"category": "requirements"}]})
+    with patch("src.ingestion.ingestion.run_ingestion") as mock_run:
+        result = ingestion.ensure_ingested(collection, tmp_path)
+
+    mock_run.assert_not_called()
+    assert result is None
+    assert "Category drift" in caplog.text
+
+
+def test_check_knowledge_base_logs_a_failure_instead_of_stopping_the_app(tmp_path, caplog):
+    with patch("src.ingestion.ingestion.ensure_ingested", side_effect=FileNotFoundError("no sources")):
+        ingestion.check_knowledge_base(FakeCollection(n=0), tmp_path)
+
+    assert "Knowledge base check at startup failed: no sources" in caplog.text
 
 
 def _write_sources_yaml(tmp_path, entries: str):
@@ -374,19 +384,12 @@ def test_needs_reingestion_for_category_drift_false_when_source_not_yet_ingested
     assert ingestion._needs_reingestion_for_category_drift(collection, sources_file) is False
 
 
-def test_ensure_ingested_rebuilds_on_category_drift(tmp_path, monkeypatch):
-    sources_file = _write_sources_yaml(
-        tmp_path,
-        "  - url: https://example.com/svp\n    category: programs\n",
-    )
-    monkeypatch.setattr(ingestion.settings, "data_sources_file", sources_file)
+def _timestamp_collection(tmp_path):
+    import chromadb
+    client = chromadb.PersistentClient(path=str(tmp_path / "chroma_ts"))
+    return client.get_or_create_collection(name="timestamps", metadata={"hnsw:space": "cosine"},
+                                           embedding_function=DeterministicEmbeddingFunction())
 
-    fake_result = ingestion.IngestionResult(documents=1, chunks=2)
-    collection = FakeCollection(
-        n=5, chunks_by_url={"https://example.com/svp": [{"category": "requirements"}]}
-    )
-    with patch("src.ingestion.ingestion.run_ingestion", return_value=fake_result) as mock_run:
-        result = ingestion.ensure_ingested(collection, tmp_path)
 
     mock_run.assert_called_once_with(collection, tmp_path, allow_local_fallback=False)
     assert result == fake_result
