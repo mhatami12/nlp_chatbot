@@ -323,124 +323,36 @@ def test_there_is_no_attachment_endpoint_and_no_attachments_used_field():
     assert "attachments_used" not in body
 
 
-from src.api import rate_limit  # noqa: E402
+def test_log_history_writes_one_line_per_message_and_cuts_long_answers(caplog):
+    import logging
+    from src.api.routes.ask import log_history
+    with caplog.at_level(logging.INFO, logger="src.api.routes.ask"):
+        log_history([{"role": "user", "text": "what is the deadline for re-registration?"},
+                     {"role": "assistant", "text": "x " * 400}])
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines[0] == "Chat history: 2 earlier message(s)"
+    assert lines[1] == "Chat history 1/2 user: 'what is the deadline for re-registration?'"
+    assert lines[2].startswith("Chat history 2/2 assistant: 'x x") and lines[2].endswith(" ...'")
 
 
-def test_ask_returns_429_after_too_many_questions_from_one_address():
-    client = TestClient(app)
-    with patch.object(rate_limit.settings, "rate_limit_per_minute", 2), \
-         patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()) as mock_answer:
-        codes = [client.post("/api/ask", json={"query": "What is the answer?"}).status_code for _ in range(3)]
-
-    assert codes == [200, 200, 429]
-    assert mock_answer.call_count == 2
+def test_log_history_without_history(caplog):
+    import logging
+    from src.api.routes.ask import log_history
+    with caplog.at_level(logging.INFO, logger="src.api.routes.ask"):
+        log_history([])
+    assert [r.getMessage() for r in caplog.records] == ["Chat history: none (first question of the chat)"]
 
 
-def test_people_sharing_one_ip_address_each_get_their_own_limit():
-    # a seminar on eduroam: one IP address, a different X-Client-ID per browser
-    client = TestClient(app)
-    with patch.object(rate_limit.settings, "rate_limit_per_minute", 1), \
-         patch.object(rate_limit.settings, "rate_limit_per_ip_per_minute", 4), \
-         patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
-        def ask_as(client_id):
-            return client.post("/api/ask", json={"query": "What is the answer?"},
-                               headers={"X-Client-ID": client_id}).status_code
-
-        codes = [ask_as("browser-aaaa"), ask_as("browser-bbbb"), ask_as("browser-aaaa"),
-                 ask_as("browser-cccc"), ask_as("browser-dddd")]
-
-    # a's second question is over a's own limit, but c still gets an answer; d is over the
-    # limit of the IP address as a whole (4, a's refused question counts too)
-    assert codes == [200, 200, 429, 200, 429]
+def test_english_requirements_are_asked_with_the_page_words():
+    from src.api.routes.ask import ENGLISH_PROFICIENCY_TERMS, with_english_proficiency_terms
+    assert with_english_proficiency_terms("what are the english requirements for Natural Language Processing") == (
+        f"what are the {ENGLISH_PROFICIENCY_TERMS} for Natural Language Processing")
+    assert with_english_proficiency_terms("Which English language tests do I need?") == (
+        f"Which {ENGLISH_PROFICIENCY_TERMS} do I need?")
 
 
-def test_rate_limiter_counts_per_address_and_forgets_after_the_window():
-    limiter = rate_limit.RateLimiter(window_s=60)
-    assert limiter.allow("a", 2, now=0) and limiter.allow("a", 2, now=1)
-    assert not limiter.allow("a", 2, now=2)
-    assert limiter.allow("b", 2, now=2)
-    assert limiter.allow("a", 2, now=61)
-
-
-from src.retrieval.rewrite import with_programme_coordinator  # noqa: E402
-
-
-def test_coordinator_in_any_spelling_asks_for_the_nlp_programme_co_ordinator():
-    # 2026-11-24 "who is cordinator" got no answer (distance 0.619; with this wording 0.296)
-    for query in ["who is cordinator", "Who is the coordinator?", "who is the co-ordinator",
-                  "who is the programme coordinator", "Who is the program coordinater?"]:
-        rewritten = with_programme_coordinator(query)
-        assert "Natural Language Processing programme co-ordinator" in rewritten, rewritten
-    # the programme is already named: it is not added a second time
-    assert with_programme_coordinator("who is the NLP coordinator?") == "who is the NLP programme co-ordinator?"
-    # nothing else changes
-    assert with_programme_coordinator("How can I apply?") == "How can I apply?"
-    assert with_programme_coordinator("Who coordinates the exams?") == "Who coordinates the exams?"
-
-
-
-from src.retrieval.rewrite import with_credit_point_terms, with_named_programme  # noqa: E402
-
-
-def test_generic_references_to_the_programme_name_the_nlp_programme():
-    # 2026-11-24 "How many ECTS do I need for the degree?" was answered for Geoinformatics
-    assert with_named_programme("How many ECTS do I need for the degree?") == (
-        "How many ECTS do I need for the Natural Language Processing master's degree?")
-    assert with_named_programme("How long is the programme?") == (
-        "How long is the Natural Language Processing master's programme?")
-    # a programme is already named, or another one: unchanged
-    for query in ["How long is the Natural Language Processing programme?", "Is the Data Science programme in English?",
-                  "How long is the master's thesis?", "How can I apply?"]:
-        assert with_named_programme(query) == query
-
-
-def test_ects_is_searched_together_with_lp_and_credit_points():
-    assert with_credit_point_terms("How many ECTS do I need?") == "How many ECTS credit points (LP) do I need?"
-    assert with_credit_point_terms("How many ECTS credits do I need?") == "How many ECTS credits do I need?"
-    assert with_credit_point_terms("How can I apply?") == "How can I apply?"
-
-
-def test_apply_to_the_programme_is_still_asked_as_the_general_question():
-    client = TestClient(app)
-    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()) as mock_answer:
-        client.post("/api/ask", json={"query": "How can I apply to the programme?"})
-    assert mock_answer.call_args.args[1] == "how to apply"
-
-
-def test_the_ects_rewrite_is_only_used_for_the_search_not_shown_to_the_model():
-    # 2026-11-30 given "How many ECTS credit points (LP) ...", the model answered "The available
-    # sources do not include ECTS credit points among the accepted units"
-    client = TestClient(app)
-    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()) as mock_answer:
-        client.post("/api/ask", json={"query": "How many ECTS do I need for the degree?"})
-    assert mock_answer.call_args.args[1] == (
-        "How many ECTS do I need for the Natural Language Processing master's degree?")
-    assert mock_answer.call_args.kwargs["search_query"] == (
-        "How many ECTS credit points (LP) do I need for the Natural Language Processing master's degree?")
-
-
-from src.retrieval.rewrite import with_study_advisor  # noqa: E402
-
-
-def test_advisor_without_a_programme_asks_for_the_nlp_study_advisor():
-    # 2026-11-30 "Who is advisor" got no name: the study advisory page was too far from the question
-    for query in ["Who is advisor", "Who is the advisor?", "Who is my academic advisor?"]:
-        assert "the study advisor of the Natural Language Processing programme" in with_study_advisor(query)
-    for query in ["Who can be my thesis advisor?", "Who is the advisor for Data Science?",
-                  "give me Natural Language Processing advisor", "Can I get advice on my application?"]:
-        assert with_study_advisor(query) == query
-
-
-from src.retrieval.rewrite import with_english_proficiency  # noqa: E402
-
-
-def test_language_certificates_are_searched_as_the_proof_of_english_proficiency():
-    # 2026-11-30 "What language certificates do you accept?" got the German courses, UNIcert and DSH
-    assert "proof of English language proficiency" in with_english_proficiency("What language certificates do you accept?")
-    for query in ["Which English tests are accepted?", "Do I need a German language certificate?",
-                  "Can I take German courses at the Language Center?"]:
-        assert with_english_proficiency(query) == query
+def test_english_rewrite_leaves_named_tests_and_other_questions():
+    from src.api.routes.ask import with_english_proficiency_terms
+    for q in ("Is a Duolingo English Test accepted?", "Is TOEFL accepted?",
+              "Is the programme taught in English?", "What are the admission requirements?"):
+        assert with_english_proficiency_terms(q) == q

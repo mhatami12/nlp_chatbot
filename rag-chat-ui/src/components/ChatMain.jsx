@@ -125,6 +125,11 @@ function ChatMain({ t, messages, setMessages, conversationId }) {
       .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text)
       .slice(-HISTORY_MESSAGES)
       .map((m) => ({ role: m.role, text: m.text.slice(0, HISTORY_TEXT_CHARS) }));
+    // the outcome of every earlier answer of this chat (with or without a result/link): after too
+    // many without, the server refers to the NLP Study Advisor (src/services/contact_fallback.py)
+    const answerOutcomes = messages
+      .filter((m) => m.role === 'assistant' && m.outcome)
+      .map((m) => m.outcome);
     setMessages((prev) => [...prev, { role: 'user', text: question }]);
     setQuery('');
     setError('');
@@ -142,7 +147,7 @@ function ChatMain({ t, messages, setMessages, conversationId }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Request-ID': requestId, 'X-Client-ID': getClientId() },
         credentials: 'include',
-        body: JSON.stringify({ query: question, history }),
+        body: JSON.stringify({ query: question, history, answer_outcomes: answerOutcomes }),
         signal: controller.signal,
       });
 
@@ -171,7 +176,7 @@ function ChatMain({ t, messages, setMessages, conversationId }) {
 
       // every page the answer is drawn from; older backends only send `source`
       const sources = data.cited_sources?.length ? data.cited_sources : data.source ? [data.source] : [];
-      setMessages((prev) => [...prev, { role: 'assistant', text: data.answer, sources }]);
+      setMessages((prev) => [...prev, { role: 'assistant', text: data.answer, sources, outcome: data.outcome }]);
       setStatus('result');
     } catch (err) {
       if (err.name === 'AbortError') return; // cancelled by "New chat" or a newer question

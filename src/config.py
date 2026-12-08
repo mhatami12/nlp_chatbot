@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     rerank_candidate_pool_size: int = 25
     programme_page_url: str = "https://www.uni-trier.de/universitaet/fachbereiche-faecher/fachbereich-ii/faecher/computerlinguistik-und-digital-humanities/studium/studienangebot/natural-language-processing-master"
     reranker_max_length: int | None = None
+    # src/services/contact_fallback.py: after this many answers in a row, or this many in one chat,
+    # without a result or a link, the answer refers the user to the NLP Study Advisor
+    advisor_email: str = "nlp@uni-trier.de"
+    fallback_after_consecutive: int = 2
+    fallback_after_total: int = 5
     multipart_k_per_subquestion: int = 3
     multipart_max_subquestions: int = 10
     device: str = "cpu"

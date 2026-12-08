@@ -1408,3 +1408,21 @@ def test_search_text_skips_the_programme_after_a_preposition():
         assert search_text(item, message) == item
     assert search_text("Is the program offered part-time?", message) == \
         "Is the Natural Language Processing program offered part-time?"
+
+
+def test_opening_denial_of_the_programme_is_removed_when_an_answer_follows():
+    from src.retrieval.multipart import without_programme_not_among
+    reply = ("The available sources do not include Natural Language Processing among the specific study "
+             "programmes. However, the accepted tests and certificates for English language proficiency are:\n"
+             "- IELTS (total score of at least 6.5 points)")
+    assert without_programme_not_among(reply) == (
+        "The accepted tests and certificates for English language proficiency are:\n"
+        "- IELTS (total score of at least 6.5 points)")
+
+
+def test_denial_alone_or_about_other_things_is_kept():
+    from src.retrieval.multipart import without_programme_not_among
+    for reply in ("The available sources do not include Natural Language Processing among the programmes.",
+                  "The available sources do not include Duolingo among the accepted tests. TOEFL is accepted.",
+                  "The sources do not mention Natural Language Processing. IELTS is accepted."):
+        assert without_programme_not_among(reply) == reply

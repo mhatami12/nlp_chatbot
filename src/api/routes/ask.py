@@ -20,6 +20,7 @@ from src.retrieval.multipart import (
 from src.retrieval.follow_up import standalone_question
 from src.retrieval.retrieval import EmptyCollectionError, _chat, answer_question
 from src.retrieval.spelling import correct_typos
+from src.services.contact_fallback import FALLBACK, answer_outcome, fallback_reason, with_fallback
 from src.services.default_contact import with_default_contact
 from src.services.gpa_conversion import (
     grade_reply_as_conversion,
@@ -82,6 +83,26 @@ def with_degree_note(query: str, answer: str) -> str:
     if not _ARTS_DEGREE_FOR_PROGRAMME.search(query) or answer.startswith(MSC_NOTE):
         return answer
     return f"{MSC_NOTE} {answer}"
+
+
+# "what are the english requirements for nlp" was answered "the sources do not include English
+# requirements" (2026-12-08): the proof-of-English page did not reach the reranker, and the NLP
+# "Prerequisites" section that links it was dropped by the category filter. Asked with the page's own
+# words, the question finds the page. Not when a test is named ("Is a Duolingo English Test
+# accepted?"): such questions already find it and are answered about that test.
+_ENGLISH_REQUIREMENT = re.compile(
+    r"\benglish(?:\s+language)?\s+(?:proficiency\s+)?(?:requirements?|tests?|exams?|certificates?|certifications?)\b",
+    re.IGNORECASE,
+)
+_NAMED_ENGLISH_TEST = re.compile(
+    r"\b(?:toefl|ielts|cambridge|cae|unicert|duolingo|pte|moi|medium of instruction|c1|b2)\b", re.IGNORECASE)
+ENGLISH_PROFICIENCY_TERMS = "proof of English language proficiency (accepted tests and certificates)"
+
+
+def with_english_proficiency_terms(query: str) -> str:
+    if _NAMED_ENGLISH_TEST.search(query):
+        return query
+    return _ENGLISH_REQUIREMENT.sub(ENGLISH_PROFICIENCY_TERMS, query, count=1)
 
 
 def without_programme_name(query: str) -> str:
@@ -180,8 +201,10 @@ def _select_cited_sources(result, primary: PrimarySource | None,
     return cited
 
 
-def _answer(query: str, k: int, history: list[dict] | None = None) -> AskResponse:
+def _answer(query: str, k: int, history: list[dict] | None = None,
+            answer_outcomes: list[str] | None = None) -> AskResponse:
     request_started = time.monotonic()
+    nothing_covered = False
     collection = get_collection()
 
     # "9.98/10" answering the calculator's "which scale?" is read with the question it belongs to
@@ -213,10 +236,13 @@ def _answer(query: str, k: int, history: list[dict] | None = None) -> AskRespons
         resolved = standalone_question(query, history, _chat)
         # typos and "NLP" first, so that e.g. "apply for Natural Langeage Processing" is recognised below
         corrected_query = with_full_programme_name(correct_typos(resolved, collection))
-        retrieval_query = without_programme_name(corrected_query)
-        programme_name_left_out = retrieval_query != corrected_query
+        english_query = with_english_proficiency_terms(corrected_query)
+        if english_query != corrected_query:
+            logger.info("English requirement asked with the page's words: %r -> %r", corrected_query, english_query)
+        retrieval_query = without_programme_name(english_query)
+        programme_name_left_out = retrieval_query != english_query
         if programme_name_left_out:
-            logger.info("Programme name after 'apply' left out: %r -> %r", corrected_query, retrieval_query)
+            logger.info("Programme name after 'apply' left out: %r -> %r", english_query, retrieval_query)
         try:
             result = answer_question(collection, retrieval_query, k, search_query=rewritten.retrieval)
         except EmptyCollectionError as exc:
@@ -254,11 +280,27 @@ def _answer(query: str, k: int, history: list[dict] | None = None) -> AskRespons
             resolved_question=resolved if resolved != query else "",
         )
 
+    ask_response = with_outcome(ask_response, nothing_covered, answer_outcomes or [])
     logger.info("Whole /ask request took %.2fs", time.monotonic() - request_started)
     return ask_response
 
 
-@router.post("/ask", response_model=AskResponse, dependencies=[Depends(limit_questions)])
+def with_outcome(response: AskResponse, nothing_covered: bool, previous: list[str]) -> AskResponse:
+    """The response with its outcome, and with the NLP Study Advisor when the chat has had too many
+    answers without a result or a link (src/services/contact_fallback.py)."""
+    links = [c.url for c in response.cited_sources] + ([response.primary_source.url] if response.primary_source else [])
+    outcome = answer_outcome(response.answer, links, nothing_covered,
+                             calculator=response.categories_used == ["calculator"])
+    reason = fallback_reason(previous, outcome)
+    if not reason:
+        logger.info("Answer outcome: %s (earlier answers: %s)", outcome, previous[-10:])
+        return response.model_copy(update={"outcome": outcome})
+    logger.info("Answer outcome: fallback to the NLP Study Advisor (%s)", reason)
+    return response.model_copy(update={"outcome": FALLBACK,
+                                       "answer": with_fallback(response.answer, nothing_covered)})
+
+
+@router.post("/ask", response_model=AskResponse)
 def ask(request: AskRequest) -> AskResponse:
     logger.info(
         "Received /ask request: query=%r k=%d use_category_filter=%s",
@@ -267,5 +309,25 @@ def ask(request: AskRequest) -> AskResponse:
         request.use_category_filter,
     )
     history = [turn.model_dump() for turn in request.history]
-    return _answer(request.query, request.k, history)
+    log_history(history)
+    return _answer(request.query, request.k, history, list(request.answer_outcomes))
+
+
+# earlier answers are cut: their topic is enough to follow the chat, and the full answer is already
+# logged with the request that produced it
+_HISTORY_LOG_ANSWER_CHARS = 300
+
+
+def log_history(history: list[dict]) -> None:
+    """The chat the UI sent with the question, one line per message (oldest first), so each line
+    carries the request id and the whole conversation can be found with grep."""
+    if not history:
+        logger.info("Chat history: none (first question of the chat)")
+        return
+    logger.info("Chat history: %d earlier message(s)", len(history))
+    for i, turn in enumerate(history, 1):
+        text = " ".join(str(turn.get("text", "")).split())
+        if turn.get("role") == "assistant" and len(text) > _HISTORY_LOG_ANSWER_CHARS:
+            text = text[:_HISTORY_LOG_ANSWER_CHARS] + " ..."
+        logger.info("Chat history %d/%d %s: %r", i, len(history), turn.get("role"), text)
 
