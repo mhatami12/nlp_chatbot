@@ -144,6 +144,10 @@ class SourceConfig:
     # sections of the page that are not ingested: a chunk whose section title contains one of
     # these (case-insensitive) is dropped, e.g. the lecturer-only entries of the Stud.IP FAQ
     exclude_sections: tuple[str, ...] = ()
+    # heading at which the page is cut: the heading and everything after it are not ingested
+    # (e.g. "Publications" on a professor's page, whose co-author names would otherwise answer
+    # questions about other people)
+    stop_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -159,6 +163,7 @@ class CrawlTarget:
     contact_name: str | None = None
     questions: tuple[str, ...] = ()
     exclude_sections: tuple[str, ...] = ()
+    stop_at: str | None = None
 
 
 @dataclass
@@ -205,6 +210,7 @@ def load_source_urls(path: Path) -> list[SourceConfig]:
                     contact_name=entry.get("contact_name"),
                     questions=tuple(str(q) for q in entry.get("questions") or ()),
                     exclude_sections=tuple(str(s) for s in entry.get("exclude_sections") or ()),
+                    stop_at=entry.get("stop_at"),
                 )
             )
     logger.info("Loaded %d configured source URL(s) from %s", len(sources), path.resolve())
@@ -514,6 +520,7 @@ def crawl_web_documents(seed_urls: list[str | SourceConfig], config: CrawlConfig
                 contact_name=source.contact_name,
                 questions=source.questions,
                 exclude_sections=source.exclude_sections,
+                stop_at=source.stop_at,
             )
         )
 
