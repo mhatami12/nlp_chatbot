@@ -390,3 +390,10 @@ def test_augmented_paraphrases_share_one_dedupe_key_when_ingested():
     assert build_chunk(base)[2]["dedupe_key"] == build_chunk(para)[2]["dedupe_key"] == "manual-qa:email-x-q0"
     assert build_chunk(para)[1] == "Q: thesis reg how\nA: Via PORTA."
     assert "dedupe_key" not in build_chunk(curated)[2]
+
+
+def test_answer_saying_a_deadline_already_passed_is_stale():
+    assert aug.says_already_passed("the deadline for the winter semester has already passed - it closed in May")
+    assert aug.says_already_passed("The application period is already over.")
+    assert not aug.says_already_passed("The deadline is May 31st.")
+    assert not aug.says_already_passed("Once you have passed the exam, you get 10 credit points.")

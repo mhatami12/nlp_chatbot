@@ -1426,3 +1426,18 @@ def test_denial_alone_or_about_other_things_is_kept():
                   "The available sources do not include Duolingo among the accepted tests. TOEFL is accepted.",
                   "The sources do not mention Natural Language Processing. IELTS is accepted."):
         assert without_programme_not_among(reply) == reply
+
+
+def test_link_only_line_from_the_context_becomes_a_source_line():
+    # "Where can I find the module handbook?" came back empty: the lead-in was dropped as empty
+    # and the URL guard removed the link line that it introduced
+    from src.retrieval.multipart import _without_empty_lead_ins
+    from src.retrieval.retrieval import _strip_urls_from_text
+    url = "https://porta-system.uni-trier.de/qisserver/pages/x.xhtml?moduleDescription=45000"
+    answer = f"You can find the module handbook at the following link:\n\n{url}"
+    kept = "\n".join(_without_empty_lead_ins(answer.split("\n")))
+    assert kept.startswith("You can find the module handbook")
+    context = f"Module handbook (PO 2023) ({url})"
+    assert _strip_urls_from_text(kept, context).splitlines()[-1] == f"Source: {url}"
+    # a link the sources don't contain is still removed
+    assert url not in _strip_urls_from_text(kept, "no links here")

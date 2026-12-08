@@ -403,6 +403,18 @@ def has_specific_date(text: str) -> bool:
     return any(not _is_recurring_date(m.group(0)) for m in _DATE.finditer(_URL.sub(" ", text)))
 
 
+# "the application deadline ... has already passed - it closed in May" (2026-12-08): true when the
+# staff replied, out of date for every later reader, and not caught by has_specific_date (no date).
+# Such an answer cannot be generalized by deleting a date, so the item is dropped.
+_ALREADY_PASSED = re.compile(
+    r"\b(?:has|have|had)\s+already\s+(?:passed|closed|ended|expired)\b|\balready\s+(?:passed|over|expired)\b",
+    re.IGNORECASE)
+
+
+def says_already_passed(text: str) -> bool:
+    return bool(_ALREADY_PASSED.search(_URL.sub(" ", text)))
+
+
 def is_university_url(url: str) -> bool:
     host = re.sub(r"^https?://", "", url).split("/")[0].lower()
     return host == "uni-trier.de" or host.endswith(".uni-trier.de")
@@ -545,7 +557,7 @@ def decompose(llm: LLMClient, email: dict, generalizer: Generalizer | None = Non
             continue
         question = _normalize(str(raw.get("question") or ""))
         answer = verbatim_answer(str(raw.get("answer") or ""), email["response"])
-        if len(question) < MIN_VARIANT_CHARS or not answer:
+        if len(question) < MIN_VARIANT_CHARS or not answer or says_already_passed(answer):
             rejected += 1
             continue
         category = str(raw.get("category") or "").strip().lower()
