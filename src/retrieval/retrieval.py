@@ -31,6 +31,7 @@ from src.retrieval.multipart import (
     retrieve_contexts,
     with_accepted_list,
     without_absence_no,
+    without_programme_not_among,
     without_other_groups,
 )
 from src.retrieval.postprocessors import (
@@ -904,7 +905,7 @@ def answer_question(
         # grounding validation (every sentence checked against the context; lists keep
         # their lines). Nothing grounded left -> NOTHING_COVERED_TEXT instead of a guess.
         chat_prompt = build_prompt(question, hits)
-        raw_answer = without_absence_no(_chat(chat_prompt))
+        raw_answer = without_programme_not_among(without_absence_no(_chat(chat_prompt)))
         if SUBQUESTION_NOT_ANSWERED in raw_answer:
             # clearly relevant context but no literal answer: quote it (see multipart.py)
             raw_answer = quote_relevant_context(question, hits, _chat) or raw_answer

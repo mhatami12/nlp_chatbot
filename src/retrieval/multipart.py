@@ -926,6 +926,27 @@ def without_absence_no(reply: str) -> str:
     return SUBQUESTION_NOT_ANSWERED if len(re.findall(r"[.!?](?:\s|$)", rest)) <= 1 else rest
 
 
+# "The available sources do not include Natural Language Processing among the specific study
+# programmes. However, the accepted tests ... are: ..." (2026-12-08, "what are the english requirements
+# for nlp"): the proof-of-English page speaks of "all applicants to ETMs" and never names the
+# programme, so the model denied it before answering. Every source of this chatbot is about this
+# programme; the opening denial is removed when an answer follows it. Alone, it stays.
+_PROGRAMME_NOT_AMONG = re.compile(
+    r"^\s*(?:the\s+)?(?:available\s+|provided\s+|given\s+)?(?:sources?|context|information|documents?)\s+"
+    r"(?:do|does)(?:\s+not|n't)\s+(?:include|list|mention|name)\s+(?:the\s+)?(?:M\.?\s?Sc\.?\s+)?"
+    r"(?:natural\s+language\s+processing|NLP)\b[^.!?\n]*\bamong\b[^.!?\n]*[.!]\s+(?:however,?\s+)?",
+    re.IGNORECASE)
+
+
+def without_programme_not_among(reply: str) -> str:
+    m = _PROGRAMME_NOT_AMONG.match(reply)
+    rest = reply[m.end():].strip() if m else ""
+    if not rest:
+        return reply
+    logger.info("Opening denial that the programme is among the source's programmes removed: %r", reply[:160])
+    return rest[0].upper() + rest[1:]
+
+
 def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPrompt], str]) -> None:
 
     for sq in sub_questions:
@@ -934,7 +955,7 @@ def generate_answers(sub_questions: list[SubQuestion], chat: Callable[[ChatPromp
             sq.raw_answer = ""
             continue
         for part in question_parts(sq.text):
-            reply = without_absence_no(chat(build_subquestion_prompt(sq.text, sq.hits, part)).strip())
+            reply = without_programme_not_among(without_absence_no(chat(build_subquestion_prompt(sq.text, sq.hits, part)).strip()))
             if SUBQUESTION_NOT_ANSWERED in reply:
                 reply = quote_relevant_context(part, sq.hits, chat)
             sq.part_answers.append((part, reply))

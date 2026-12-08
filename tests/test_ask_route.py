@@ -343,3 +343,38 @@ def test_there_is_no_attachment_endpoint_and_no_attachments_used_field():
          patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
         body = client.post("/api/ask", json={"query": "What is the answer?"}).json()
     assert "attachments_used" not in body
+
+
+def test_log_history_writes_one_line_per_message_and_cuts_long_answers(caplog):
+    import logging
+    from src.api.routes.ask import log_history
+    with caplog.at_level(logging.INFO, logger="src.api.routes.ask"):
+        log_history([{"role": "user", "text": "what is the deadline for re-registration?"},
+                     {"role": "assistant", "text": "x " * 400}])
+    lines = [r.getMessage() for r in caplog.records]
+    assert lines[0] == "Chat history: 2 earlier message(s)"
+    assert lines[1] == "Chat history 1/2 user: 'what is the deadline for re-registration?'"
+    assert lines[2].startswith("Chat history 2/2 assistant: 'x x") and lines[2].endswith(" ...'")
+
+
+def test_log_history_without_history(caplog):
+    import logging
+    from src.api.routes.ask import log_history
+    with caplog.at_level(logging.INFO, logger="src.api.routes.ask"):
+        log_history([])
+    assert [r.getMessage() for r in caplog.records] == ["Chat history: none (first question of the chat)"]
+
+
+def test_english_requirements_are_asked_with_the_page_words():
+    from src.api.routes.ask import ENGLISH_PROFICIENCY_TERMS, with_english_proficiency_terms
+    assert with_english_proficiency_terms("what are the english requirements for Natural Language Processing") == (
+        f"what are the {ENGLISH_PROFICIENCY_TERMS} for Natural Language Processing")
+    assert with_english_proficiency_terms("Which English language tests do I need?") == (
+        f"Which {ENGLISH_PROFICIENCY_TERMS} do I need?")
+
+
+def test_english_rewrite_leaves_named_tests_and_other_questions():
+    from src.api.routes.ask import with_english_proficiency_terms
+    for q in ("Is a Duolingo English Test accepted?", "Is TOEFL accepted?",
+              "Is the programme taught in English?", "What are the admission requirements?"):
+        assert with_english_proficiency_terms(q) == q

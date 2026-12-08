@@ -37,6 +37,9 @@ class AskRequest(BaseModel):
     # the earlier messages of this chat, oldest first (the UI sends the last 5 question/answer
     # pairs); used only to understand a follow-up such as "and for the winter semester?"
     history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+    # the outcome of every earlier answer of this chat, oldest first, as the response gave it
+    # ("answered" / "none" / "fallback", src/services/contact_fallback.py)
+    answer_outcomes: list[Literal["answered", "none", "fallback"]] = Field(default_factory=list, max_length=500)
 
 
 class SourceHit(BaseModel):
@@ -69,6 +72,8 @@ class AskResponse(BaseModel):
     # the follow-up rewritten with the chat ("and for the winter semester?" -> a full question);
     # empty when the question was answered as it was asked
     resolved_question: str = ""
+    # "answered" / "none" / "fallback": the UI sends it back in answer_outcomes
+    outcome: str = "answered"
 
 
 class SuggestedQuestion(BaseModel):
