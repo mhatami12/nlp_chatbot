@@ -45,17 +45,35 @@ class _SkipHuggingFaceRequests(logging.Filter):
         return not (record.name == "httpx" and "huggingface.co" in record.getMessage())
 
 
+LOG_FORMAT = "%(asctime)s [%(levelname)s] [%(request_id)s] %(name)s: %(message)s"
+
+
+class RequestIdOnEveryLineFormatter(logging.Formatter):
+    """Writes the request id at the start of every line of a multi-line record (the steps of
+    src/utils/pipeline_log.py, tracebacks), so that `grep <request id>` shows one request
+    completely, also when the lines of many requests are mixed under load."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)
+        if "\n" not in text:
+            return text
+        first, *rest = text.split("\n")
+        prefix = f"[{getattr(record, 'request_id', '-')}] "
+        return "\n".join([first, *(prefix + line for line in rest)])
+
+
 def setup_logging() -> None:
     settings.log_dir.mkdir(parents=True, exist_ok=True)
     file_handler = DailyFileHandler(settings.log_dir, settings.log_backup_days)
     stream_handler = logging.StreamHandler()
+    formatter = RequestIdOnEveryLineFormatter(LOG_FORMAT)
     # on the handlers, not a logger: every record that is written gets the request id,
     # whichever logger it comes from (src.*, httpx, ...)
     for handler in (file_handler, stream_handler):
         handler.addFilter(RequestIdFilter())
         handler.addFilter(_SkipHuggingFaceRequests())
-    logging.basicConfig(
-        level=settings.log_level,
-        format="%(asctime)s [%(levelname)s] [%(request_id)s] %(name)s: %(message)s",
-        handlers=[file_handler, stream_handler],
-    )
+        handler.setFormatter(formatter)
+    logging.basicConfig(level=settings.log_level, handlers=[file_handler, stream_handler])
+    # one line per HTTP call to ChromaDB and vLLM is noise between the steps of a question;
+    # failed calls still show up as errors of the code that made them
+    logging.getLogger("httpx").setLevel(logging.WARNING)

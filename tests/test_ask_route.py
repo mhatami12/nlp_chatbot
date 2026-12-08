@@ -39,35 +39,23 @@ def _fee_answer():
     )
 
 
-def test_ask_triggers_automatic_ingestion_before_answering():
+def test_ask_does_not_check_the_knowledge_base_on_every_question():
+    # ensure_ingested() runs once at startup (main.lifespan -> check_knowledge_base); before every
+    # question it took 0.7-2 s of each answer
     client = TestClient(app)
     fake_collection = Mock()
 
     with patch("src.api.routes.ask.get_collection", return_value=fake_collection), \
-         patch("src.api.routes.ask.ensure_ingested") as mock_ensure, \
-         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
-        response = client.post("/api/ask", json={"query": "What is the answer?"})
-
-    assert response.status_code == 200
-    mock_ensure.assert_called_once()
-    assert mock_ensure.call_args[0][0] is fake_collection
-    body = response.json()
-    assert body["primary_source"]["url"] == "https://example.com/a"
-    assert body["primary_source"]["title"] == "https://example.com/a"
-
-
-def test_ask_skips_ingestion_work_when_knowledge_base_already_up_to_date():
-    client = TestClient(app)
-    fake_collection = Mock()
-
-    with patch("src.api.routes.ask.get_collection", return_value=fake_collection), \
-         patch("src.api.routes.ask.ensure_ingested", return_value=None) as mock_ensure, \
+         patch("src.ingestion.ingestion.ensure_ingested") as mock_ensure, \
          patch("src.api.routes.ask.answer_question", return_value=_fake_answer()) as mock_answer:
         response = client.post("/api/ask", json={"query": "What is the answer?"})
 
     assert response.status_code == 200
-    mock_ensure.assert_called_once()
+    mock_ensure.assert_not_called()
     mock_answer.assert_called_once()
+    body = response.json()
+    assert body["primary_source"]["url"] == "https://example.com/a"
+    assert body["primary_source"]["title"] == "https://example.com/a"
 
 
 def test_ask_prefers_primary_source_that_best_matches_question():
@@ -75,7 +63,6 @@ def test_ask_prefers_primary_source_that_best_matches_question():
     fake_collection = Mock()
 
     with patch("src.api.routes.ask.get_collection", return_value=fake_collection), \
-         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
          patch("src.api.routes.ask.answer_question", return_value=_fee_answer()):
         response = client.post("/api/ask", json={"query": "How much is the admission fee?"})
 
@@ -83,17 +70,6 @@ def test_ask_prefers_primary_source_that_best_matches_question():
     body = response.json()
     assert body["primary_source"]["url"] == "https://example.com/fee"
     assert body["primary_source"]["category"] == "tuition"
-
-
-def test_ask_returns_503_when_automatic_ingestion_finds_no_resources():
-    client = TestClient(app)
-    fake_collection = Mock()
-
-    with patch("src.api.routes.ask.get_collection", return_value=fake_collection), \
-         patch("src.api.routes.ask.ensure_ingested", side_effect=FileNotFoundError("no sources")):
-        response = client.post("/api/ask", json={"query": "What is the answer?"})
-
-    assert response.status_code == 503
 
 
 def test_ingest_endpoint_no_longer_exists():
@@ -107,7 +83,6 @@ def test_ask_handles_gpa_conversion_without_retrieval_pipeline():
     fake_collection = Mock()
 
     with patch("src.api.routes.ask.get_collection", return_value=fake_collection), \
-         patch("src.api.routes.ask.ensure_ingested") as mock_ensure, \
          patch("src.api.routes.ask.answer_question") as mock_answer:
         response = client.post("/api/ask", json={"query": "Convert 3.5/4.0 GPA to German GPA"})
 
@@ -117,7 +92,6 @@ def test_ask_handles_gpa_conversion_without_retrieval_pipeline():
     assert body["categories_used"] == ["calculator"]
     assert body["sources"] == []
     assert body["primary_source"] is None
-    mock_ensure.assert_not_called()
     mock_answer.assert_not_called()
 
 
@@ -145,7 +119,6 @@ def test_ask_links_the_source_the_answer_came_from_not_just_the_top_ranked_chunk
     )
     client = TestClient(app)
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
          patch("src.api.routes.ask.answer_question", return_value=result):
         response = client.post("/api/ask", json={"query": "In which semester is Applied Linguistics usually offered?"})
 
@@ -165,7 +138,6 @@ def test_multipart_answer_has_no_chip_for_the_whole_answer():
     )
     client = TestClient(app)
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.ensure_ingested"), \
          patch("src.api.routes.ask.answer_question", return_value=result):
         response = client.post("/api/ask", json={"query": "1. How many credits? 2. When?"})
     assert response.status_code == 200
@@ -185,7 +157,6 @@ def test_not_covered_answer_has_no_chip():
     )
     client = TestClient(app)
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.ensure_ingested"), \
          patch("src.api.routes.ask.answer_question", return_value=result):
         response = client.post("/api/ask", json={"query": "Can I bring my dog to the exam?"})
     assert response.status_code == 200
@@ -216,7 +187,6 @@ def _two_page_answer():
 def test_ask_cites_every_page_the_answer_comes_from():
     client = TestClient(app)
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
          patch("src.api.routes.ask.answer_question", return_value=_two_page_answer()):
         response = client.post("/api/ask", json={"query": "When can I apply and what do I upload?"})
 
@@ -230,7 +200,6 @@ def test_ask_cites_every_page_the_answer_comes_from():
 def test_ask_single_page_answer_has_one_cited_source():
     client = TestClient(app)
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
          patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
         body = client.post("/api/ask", json={"query": "What is the answer?"}).json()
     assert [s["url"] for s in body["cited_sources"]] == ["https://example.com/a"]
@@ -239,7 +208,6 @@ def test_ask_single_page_answer_has_one_cited_source():
 def test_nothing_is_stored_and_there_is_no_history_api():
     client = TestClient(app)
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
          patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
         response = client.post("/api/ask", json={"query": "What is the answer?"})
     assert response.status_code == 200
@@ -248,7 +216,7 @@ def test_nothing_is_stored_and_there_is_no_history_api():
         assert client.get(path).status_code == 404
 
 
-from src.api.routes.ask import with_full_programme_name, without_programme_name  # noqa: E402
+from src.retrieval.rewrite import with_full_programme_name, without_programme_name  # noqa: E402
 from src.config import settings  # noqa: E402
 
 
@@ -259,6 +227,19 @@ def test_apply_with_the_programme_name_is_asked_as_the_general_question():
     # the programme name elsewhere, or no "apply": unchanged
     assert without_programme_name("What modules does the NLP programme have?") == "What modules does the NLP programme have?"
     assert without_programme_name("How can I apply ?") == "How can I apply ?"
+
+
+def test_every_way_of_asking_only_how_to_apply_is_the_same_question():
+    # 2026-12-07: the wordings got different chunks and answers; "how to apply" gave the most complete one
+    from src.retrieval.rewrite import HOW_TO_APPLY, as_the_apply_question
+    for query in ["How can I apply?", "how to apply", "how to apply.", "HOW TO APPLY", "how can i apply",
+                  "How do I apply?", "where can I apply"]:
+        assert as_the_apply_question(query) == HOW_TO_APPLY == "how to apply"
+    for query in ["How to apply for NLP?", "how to apply for nlp.", "HOW TO APPLY FOR NLP"]:
+        assert as_the_apply_question(without_programme_name(with_full_programme_name(query))) == HOW_TO_APPLY
+    # more than "how do I apply": unchanged
+    for query in ["How can I apply if my visa is late?", "What are the requirements?", "When can I apply?"]:
+        assert as_the_apply_question(query) == query
 
 
 def test_nlp_is_written_out_so_every_spelling_is_asked_the_same_way():
@@ -282,11 +263,10 @@ def test_apply_for_the_programme_gets_the_general_answer_and_the_programme_page(
         categories_used=["admission"],
     )
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
          patch("src.api.routes.ask.answer_question", return_value=general) as mock_answer:
         body = client.post("/api/ask", json={"query": "How can I apply Natural language processing?"}).json()
 
-    assert mock_answer.call_args.args[1] == "How can I apply?"
+    assert mock_answer.call_args.args[1] == "how to apply"
     assert body["question"] == "How can I apply Natural language processing?"
     assert [s["url"] for s in body["cited_sources"]] == ["https://example.com/application",
                                                          settings.programme_page_url]
@@ -303,7 +283,6 @@ def test_a_qa_entry_without_its_own_link_gets_no_chip():
         categories_used=["admission"],
     )
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
          patch("src.api.routes.ask.answer_question", return_value=qa_only):
         body = client.post("/api/ask", json={"query": "What are the application deadlines?"}).json()
     assert body["primary_source"] is None and body["cited_sources"] == []
@@ -339,7 +318,6 @@ def test_there_is_no_attachment_endpoint_and_no_attachments_used_field():
     # no route any more: 404, or 405 from the static UI mount (it only answers GET)
     assert client.post("/api/ask/attachment", data={"query": "Can I apply?"}).status_code in (404, 405)
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.ensure_ingested", return_value=None), \
          patch("src.api.routes.ask.answer_question", return_value=_fake_answer()):
         body = client.post("/api/ask", json={"query": "What is the answer?"}).json()
     assert "attachments_used" not in body

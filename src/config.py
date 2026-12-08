@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     log_dir: Path = BASE_DIR / "logs"
     log_level: str = "INFO"
     log_backup_days: int = 60
+    # questions per minute (0 = no limit, e.g. for load tests): from one browser (IP + the web UI's
+    # client id), and from one IP address in total (many people may share one, e.g. in a seminar)
+    rate_limit_per_minute: int = 20
+    rate_limit_per_ip_per_minute: int = 300
     cache_dir: Path = BASE_DIR / ".cache"
 
     model_config = {

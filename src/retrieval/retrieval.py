@@ -34,6 +34,7 @@ from src.retrieval.multipart import (
     without_programme_not_among,
     without_other_groups,
 )
+from src.utils import pipeline_log
 from src.retrieval.postprocessors import (
     VECTOR_DISTANCE_METADATA_KEY,
     CategoryFilterPostprocessor,
@@ -100,12 +101,41 @@ def _is_too_common(candidate: str, collection: "chromadb.Collection") -> bool:
     return frequency > _MAX_KEYWORD_DOCUMENT_FREQUENCY
 
 
+# words of the programme name (src/retrieval/rewrite.py writes it in full) and openings of
+# e-mails, which spaCy tags as proper nouns when they are capitalised
+_NOT_NAMES = {"natural", "language", "processing", "dear", "hello", "hi", "good"}
+
+
+def _names_lost_in_lower_case(question: str, keywords: set[str]) -> list[str]:
+    doc = nlp(question)
+    # places are left out, as in _extract_keywords ("Trier", "Germany")
+    places = {token.i for ent in doc.ents if ent.label_ == "GPE" for token in ent}
+    names = []
+    for token in doc:
+        word = token.text.strip()
+        if (
+            token.pos_ == "PROPN"
+            and token.i not in places
+            and len(word) > 2
+            and not word.endswith(".")  # titles and abbreviations: "Prof.", "Dr.", "M.Sc."
+            and word.replace(".", "").isalpha()
+            and word.lower() not in keywords
+            and word.lower() not in _KEYWORD_STOPWORDS
+            and word.lower() not in _NOT_NAMES
+        ):
+            names.append(word)
+    return names
+
+
 def _extract_keywords(
     question: str,
     max_keywords: int = 6,
     collection: "chromadb.Collection | None" = None,
 ) -> list[str]:
-    doc = nlp(question)
+    # the keywords come from the question in lower case, so that "How"/"how" or
+    # "Natural"/"natural" give the same keywords; names are added from the question as typed
+    # (_names_lost_in_lower_case)
+    doc = nlp(question.lower())
 
     keywords: list[str] = []
 
@@ -175,20 +205,23 @@ def _extract_keywords(
 
             keywords.append(word)
 
-    # 3. Remove duplicates while preserving order
+    # 3. Names that only the question as typed shows
+    keywords.extend(_names_lost_in_lower_case(question, set(keywords)))
+
+    # 4. Remove duplicates while preserving order
     unique_keywords: list[str] = []
     seen: set[str] = set()
 
     for keyword in keywords:
-        if keyword not in seen:
-            seen.add(keyword)
+        if keyword.lower() not in seen:
+            seen.add(keyword.lower())
             unique_keywords.append(keyword)
 
     # Keep a copy before corpus-frequency filtering so that an aggressive
     # frequency filter cannot make the keyword retriever completely empty.
     pre_frequency_filter_keywords = unique_keywords.copy()
 
-    # 4. Corpus-wide document-frequency filter
+    # 5. Corpus-wide document-frequency filter
     if collection is not None and unique_keywords:
         unique_keywords = [
             keyword
@@ -201,7 +234,7 @@ def _extract_keywords(
         if not unique_keywords:
             unique_keywords = pre_frequency_filter_keywords
 
-    # 5. Limit number of keywords
+    # 6. Limit number of keywords
     return unique_keywords[:max_keywords]
 
 
@@ -379,50 +412,6 @@ def _ensure_mandatory_module_list_complete(question: str, hits: list[SourceHit],
     return answer
 
 
-# manual-qa:23 ("after enrollment, can I apply for late arrival due to a visa delay")
-# and manual-qa:10 ("visa delayed - can I enroll late") describe related but distinct
-# scenarios - see build_prompt's cross-entry synthesis instruction in
-# src/prompts/prompts.py. Confirmed (see investigation) that even an explicit,
-# example-driven prompt instruction to pull relevant facts from other retrieved
-# entries does not reliably make the model include manual-qa:10's grace-period figure
-# when manual-qa:23 is the top-ranked/primary source, so this is a deterministic
-# backstop rather than relying on prompt compliance alone (same rationale as
-# _strip_fabricated_ects_conversion). Narrowly scoped to this one chunk-id pair, not a
-# general blend-everything mechanism, to avoid the blending/fabrication risk a broader
-# rule would carry (see §9.2/§9.3).
-RELATED_ENTRY_FACT_PRIMARY_SOURCE = "manual-qa:23"
-RELATED_ENTRY_FACT_SECONDARY_SOURCE = "manual-qa:10"
-RELATED_ENTRY_FACT_MARKER = "two to three weeks"
-
-
-def _ensure_related_entry_facts_included(answer: str, hits: list[SourceHit]) -> str:
-    if not hits or hits[0].source != RELATED_ENTRY_FACT_PRIMARY_SOURCE:
-        return answer
-    if RELATED_ENTRY_FACT_MARKER in answer.lower():
-        return answer
-
-    secondary_hit = next(
-        (h for h in hits if h.source == RELATED_ENTRY_FACT_SECONDARY_SOURCE), None
-    )
-    if secondary_hit is None:
-        return answer
-
-    secondary_answer = secondary_hit.text.split("\nA:", 1)[-1].strip()
-    sentences = re.split(r"(?<=[.!?])\s+", secondary_answer)
-    grace_period_sentence = next(
-        (s.strip() for s in sentences if RELATED_ENTRY_FACT_MARKER in s.lower()), None
-    )
-    if grace_period_sentence is None:
-        return answer
-
-    return (
-        f"{answer.rstrip()}\n\n"
-        "Note: that specific policy is about formally applying for late-arrival status "
-        "after enrollment. If you are instead referring to simply arriving a little "
-        "later than the semester start, a related but different situation applies: "
-        f"{grace_period_sentence}"
-    )
-
 _SEMESTER_NAMES = {"Wi": "winter", "Su": "summer"}
 _URL_PATTERN = re.compile(r"https?://\S+")
 _SEMESTER_PAIR = re.compile(r"\b(Wi|Su)\s*(?:/|\+|and|&)\s*(Wi|Su)\b(?:\s+(?:semesters?|terms?))?")
@@ -457,13 +446,6 @@ def _expand_semester_abbreviations(answer: str) -> str:
     return "".join(out)
 
 
-
-# No URL inside the answer text (2026-10-12: the model copied the markdown link of
-# manual-qa:23 into its sentence - "contact the Admissions Office ([Trier University ...]
-# (https://www.uni-trier.de/...)) directly"). Links are shown only as source chips: the
-# chip under a single answer and the "Source: <url>" lines under multi-part items, which
-# are kept. A markdown link keeps its label verbatim, a bare URL is dropped together with
-# a dangling "see" / "at" / ":" in front of it. Done in code, after grounding and the guards.
 _MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\(\s*(?:https?://|mailto:|www\.)[^)\s]*\s*\)")
 _BARE_URL = re.compile(
     r"(?P<pre>(?:\s+(?:see|visit|at|under|on|via|here))?\s*:?\s*)"
@@ -547,16 +529,17 @@ class ChromaKeywordRetriever(BaseRetriever):
         super().__init__()
 
     def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
+        started = time.monotonic()
         keywords = _extract_keywords(query_bundle.query_str, collection=self._collection)
-        logger.info(f"Retrieving keywords: {keywords}")
         if not keywords:
+            pipeline_log.step(pipeline_log.KEYWORD_SEARCH, "KEYWORD SEARCH (words of the question in the chunk text)",
+                              [f"query: {query_bundle.query_str!r}", "no keywords found in the question - skipped"])
             return []
 
         where_document = ( {"$contains": keywords[0]}
             if len(keywords) == 1
             else {"$or": [{"$contains": kw} for kw in keywords]}
         )
-        logger.info(f"where document: {where_document}")
         try:
             result = self._collection.get(where_document=where_document,include=["documents", "metadatas"],)
         except Exception as exc:
@@ -575,7 +558,6 @@ class ChromaKeywordRetriever(BaseRetriever):
                 # keyword match, so don't return it as one.
                 continue
             node = TextNode(id_=doc_id, text=text, metadata=metadata or {})
-            logger.info(f"Retrieving node: {node}")
             scored_nodes.append(NodeWithScore(node=node, score=float(match_strength)))
         scored_nodes.sort(key=lambda n: n.score, reverse=True)
         scored_nodes = diverse_candidates(scored_nodes, self._similarity_top_k)
@@ -625,27 +607,20 @@ class VectorDistanceTaggingRetriever(BaseRetriever):
             # back to the real distance (see DistanceThresholdPostprocessor).
             if node.score is not None and node.score > 0:
                 node.node.metadata[VECTOR_DISTANCE_METADATA_KEY] = -math.log(node.score)
-        logger.info("score_node (vector leg, %d node(s)):%s", len(nodes), _format_scored_nodes(nodes))
+        query = (query_bundle.embedding_strs or [query_bundle.query_str])[0]
+        pipeline_log.step(
+            pipeline_log.VECTOR_SEARCH,
+            f"VECTOR SEARCH (bge-m3 embedding in ChromaDB) - {len(nodes)} closest chunk(s), "
+            f"{time.monotonic() - started:.2f}s",
+            [f"query: {query!r}",
+             f"distance = cosine distance between question and chunk: lower = closer "
+             f"(above {settings.max_retrieval_distance} is dropped in step 6; all {len(nodes)} go to step 4, "
+             f"the first {min(len(nodes), pipeline_log.SHOWN_CHUNKS)} are shown)"]
+            + [pipeline_log.chunk_line(i, pipeline_log.distance_text(n.node.metadata, VECTOR_DISTANCE_METADATA_KEY),
+                                       n.node.metadata, n.node.get_content())
+               for i, n in enumerate(nodes[:pipeline_log.SHOWN_CHUNKS], 1)],
+        )
         return nodes
-
-
-def _format_scored_nodes(nodes: list[NodeWithScore]) -> str:
-
-    lines = []
-    for n in nodes:
-        metadata = n.node.metadata or {}
-        distance = metadata.get(VECTOR_DISTANCE_METADATA_KEY)
-        score = "-" if n.score is None else f"{n.score:.3f}"
-        text = " ".join(n.node.get_content().split())
-        if len(text) > _LOG_TEXT_CHARS:
-            text = text[:_LOG_TEXT_CHARS] + "..."
-        lines.append(f"\n    score={score} distance={'-' if distance is None else f'{distance:.3f}'} "
-                     f"{metadata.get('url') or metadata.get('source', '')}"
-                     f"\n        {text}")
-    return "".join(lines)
-
-
-_LOG_TEXT_CHARS = 200   # chunk text shown per node in the score_node logs
 
 
 def _build_fusion_retriever(collection: "chromadb.Collection") -> QueryFusionRetriever:
@@ -666,12 +641,6 @@ def _build_fusion_retriever(collection: "chromadb.Collection") -> QueryFusionRet
     )
 
 
-# Local, CPU/MPS-friendly cross-encoder - no server or API dependency. Loaded
-# once at import time (same pattern as the spaCy `nlp` model above) rather than
-# per-request, since model loading dominates latency far more than a single
-# rerank call does.
-# reranker_max_length (None = the model's own 512 tokens) caps each (question, chunk) pair; the
-# cost grows with it, which matters on CPU.
 _reranker = CrossEncoder(settings.reranker_model, device=_resolve_device(settings.device),
                          max_length=settings.reranker_max_length)
 
@@ -682,7 +651,6 @@ def _rerank_nodes(question: str, nodes: list[NodeWithScore], top_n: int) -> list
     pairs = [(question, node.node.get_content()) for node in nodes]
     started = time.monotonic()
     scores = _reranker.predict(pairs, show_progress_bar=False)
-    logger.info("Reranked %d candidate(s) in %.2fs", len(pairs), time.monotonic() - started)
     reranked = sorted(zip(nodes, scores), key=lambda pair: pair[1], reverse=True)
     # one chunk per dedupe key: a German chunk and its English companion (the companion's
     # dedupe_key is the original's id), or the paraphrases of one curated question, would otherwise
@@ -736,26 +704,30 @@ def retrieve(
     collection: "chromadb.Collection", question: str, k: int | None = None
 ) -> tuple[list[SourceHit], list[str]]:
     k = k or settings.default_k
-    # the search uses the question in lower case, so that "How"/"how" or "Natural"/"natural"
-    # give the same embedding, the same keywords and therefore the same sources
+    query_bundle = QueryBundle(query_str=question, custom_embedding_strs=[question.lower()])
     question = question.lower()
     retriever = _build_fusion_retriever(collection)
-    query_bundle = QueryBundle(question)
 
     started = time.monotonic()
     candidate_nodes = retriever.retrieve(query_bundle)
-    logger.info("Hybrid search (embedding + vector + keyword) took %.2fs", time.monotonic() - started)
+    pipeline_log.step(
+        pipeline_log.FUSION,
+        f"FUSION (vector + keyword results together) - {len(candidate_nodes)} candidate(s) for the reranker, "
+        f"steps 2-4 took {time.monotonic() - started:.2f}s",
+        ["score = 0.8 x vector score + 0.2 x keyword score, each scaled to 0-1 within its own search: "
+         "higher = better (a chunk found by both gets both parts)",
+         "dist '-' = found by the keyword search only"]
+        + [pipeline_log.chunk_line(
+               i, f"score {(n.score or 0):.3f} | {pipeline_log.distance_text(n.node.metadata, VECTOR_DISTANCE_METADATA_KEY)}",
+               n.node.metadata, n.node.get_content())
+           for i, n in enumerate(candidate_nodes, 1)],
+    )
     reranked_nodes = _rerank_nodes(question, candidate_nodes, top_n=k)
 
     categories_used = _detect_question_categories(question)
     nodes = _filter_reranked_nodes(reranked_nodes, query_bundle)
 
     hits = [_node_to_source_hit(n) for n in nodes]
-    logger.info(
-        "Retrieved %d hit(s) via LlamaIndex hybrid pipeline (reranked from %d candidate(s))",
-        len(hits),
-        len(candidate_nodes),
-    )
     return hits, categories_used
 
 
@@ -824,16 +796,16 @@ def _log_stop_reason(response) -> None:
 
 def answer_question(
     collection: "chromadb.Collection", question: str, k: int | None = None,
+    search_query: str | None = None,
 ) -> AnswerResult:
-    logger.info("Answering question via LlamaIndex pipeline: %r", question)
+    # search_query: the question with search-only rewrites (src/retrieval/rewrite.py); the
+    # prompt always gets `question`
+    logger.debug("Answering question via LlamaIndex pipeline: %r", question)
     if collection.count() == 0:
         raise EmptyCollectionError("Collection is empty and automatic ingestion did not populate it.")
 
-    hits, categories_used = retrieve(collection, question, k)
+    hits, categories_used = retrieve(collection, search_query or question, k)
 
-    # Multi-part message (see src/retrieval/multipart.py for the whole flow):
-    # stage 1 decomposition + stage 2 one retrieval pass per sub-question happen here,
-    # so the empty-context short circuit below still applies before any model call.
     preface, sub_questions = decompose_question(question)
     if is_multipart(sub_questions):
         general_hits = hits
@@ -881,8 +853,6 @@ def answer_question(
         )
 
     if sub_questions:
-        # Stages 3-5: one answer per sub-question, grounding validation, deterministic
-        # final assembly (see src/retrieval/multipart.py).
         prompts_sent: list[ChatPrompt] = []
 
         def chat(prompt: ChatPrompt) -> str:
@@ -900,10 +870,9 @@ def answer_question(
         answer = _expand_semester_abbreviations(answer)
         answer = _strip_urls_from_text(answer)
         prompt_text = "\n\n".join(p.as_text() for p in prompts_sent)
+        pipeline_log.step(pipeline_log.ANSWER, f"ANSWER (multi-part, {len(sub_questions)} sub-question(s))",
+                          ["final answer:", *answer.splitlines()])
     else:
-        # Same flow with a single question: Q -> retrieval -> context -> answer ->
-        # grounding validation (every sentence checked against the context; lists keep
-        # their lines). Nothing grounded left -> NOTHING_COVERED_TEXT instead of a guess.
         chat_prompt = build_prompt(question, hits)
         raw_answer = without_programme_not_among(without_absence_no(_chat(chat_prompt)))
         if SUBQUESTION_NOT_ANSWERED in raw_answer:
@@ -915,8 +884,10 @@ def answer_question(
             if SUBQUESTION_NOT_ANSWERED in raw_answer
             else grounded_lines(raw_answer, "\n".join(hit.text for hit in hits), dropped=dropped, question=question)
         )
-        logger.info("Grounding validation: %d sentence(s) dropped%s", len(dropped),
-                    "" if answer else " - nothing grounded left, answering NOTHING_COVERED_TEXT")
+        grounding = [f"grounding check: {len(dropped)} sentence(s) dropped (not supported by the context)"]
+        grounding += [f"  dropped: {d!r}" for d in dropped]
+        if not answer:
+            grounding.append("nothing grounded left: the 'not covered' answer is given")
         answer = answer or NOTHING_COVERED_TEXT
         answer = with_accepted_list(answer, [hit.text for hit in hits])
         answer = without_other_groups(answer, question)
@@ -924,10 +895,12 @@ def answer_question(
         answer = _strip_fabricated_ects_conversion(answer)
         answer = _strip_false_acknowledgment_of_user_details(answer, question)
         answer = _ensure_mandatory_module_list_complete(question, hits, answer)
-        answer = _ensure_related_entry_facts_included(answer, hits)
         answer = _expand_semester_abbreviations(answer)
         answer = _strip_urls_from_text(answer)
         prompt_text = chat_prompt.as_text()
+        pipeline_log.step(pipeline_log.ANSWER, "ANSWER",
+                          ["model's answer:", *raw_answer.splitlines(), "", *grounding, "",
+                           "final answer:", *answer.splitlines()])
 
     answer = _strip_semester_period_sentences(answer)
     # two official pages with different dates for the same thing: name both and ask the user

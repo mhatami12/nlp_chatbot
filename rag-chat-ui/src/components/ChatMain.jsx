@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import MessageText from './MessageText';
+import { getClientId } from '../clientId';
 
 // 8 hex characters, the same form as the ids the server creates. crypto.getRandomValues also
 // works on plain http, unlike crypto.randomUUID.
@@ -144,11 +145,20 @@ function ChatMain({ t, messages, setMessages, conversationId }) {
     try {
       const res = await fetch('/api/ask', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Request-ID': requestId },
+        headers: { 'Content-Type': 'application/json', 'X-Request-ID': requestId, 'X-Client-ID': getClientId() },
         credentials: 'include',
         body: JSON.stringify({ query: question, history, answer_outcomes: answerOutcomes }),
         signal: controller.signal,
       });
+
+      if (res.status === 429) {
+        // the server's per-IP question limit (src/api/rate_limit.py): say so instead of the
+        // generic message, which would make the user try again at once
+        if (conversationIdRef.current !== conversationAtSubmit) return;
+        setError(t.rateLimitMessage);
+        setStatus('error');
+        return;
+      }
 
       if (!res.ok) {
         // the user always sees the same generic message; the exact reason stays in the

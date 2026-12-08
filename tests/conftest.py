@@ -13,3 +13,14 @@ for _name, _value in {
     "CHATBOT_TRANSLATE_GERMAN_CHUNKS": "false",
 }.items():
     os.environ.setdefault(_name, _value)
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limit():
+    # the per-IP question limit (src/api/rate_limit.py) counts across tests otherwise
+    from src.api.rate_limit import limiter
+    limiter.reset()
+
