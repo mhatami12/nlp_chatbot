@@ -101,6 +101,32 @@ def with_english_proficiency(query: str) -> str:
                                query, count=1)
 
 
+# "who is the head of the faculty" named the head of Faculty III (Senate page, 2026-12-08): the
+# dean's office card answers "dean", and "head of the faculty" is the dean
+_HEAD_OF_FACULTY = re.compile(r"\b(?:head|chair)\s+of\s+(?:the\s+)?faculty\b|\bfaculty\s+head\b", re.IGNORECASE)
+
+
+def with_dean(query: str) -> str:
+    return _HEAD_OF_FACULTY.sub("dean of the faculty", query, count=1)
+
+
+# "where can I find the module handbook?" / "where can the programme structure be found online?"
+# (2026-12-08): the study plan and the module overview never use these words, so the examination
+# regulations (which mention a "module handbook") or an e-mail answer were found instead. Search only.
+_STUDY_STRUCTURE = re.compile(
+    r"\bmodule\s+(?:handbook|catalogue|catalog|description)s?\b|\bprogram(?:me)?\s+structure\b",
+    re.IGNORECASE,
+)
+_NAMES_STUDY_PLAN = re.compile(r"\bstudy\s+plan\b|\bmodule\s+overview\b", re.IGNORECASE)
+STUDY_PLAN_TERMS = "(study plan and module overview of the programme)"
+
+
+def with_study_plan_terms(query: str) -> str:
+    if _NAMES_STUDY_PLAN.search(query):
+        return query
+    return _STUDY_STRUCTURE.sub(lambda m: f"{m.group(0)} {STUDY_PLAN_TERMS}", query, count=1)
+
+
 def without_programme_name(query: str) -> str:
 
     if not _APPLY_FOR_PROGRAMME.search(query):
@@ -134,12 +160,12 @@ class RewrittenQuery:
 
 def rewrite_query(query: str, collection: "chromadb.Collection") -> RewrittenQuery:
     # typos and "NLP" first, so that e.g. "apply for Natural Langeage Processing" is recognised below
-    corrected = with_study_advisor(with_named_programme(
-        with_full_programme_name(correct_typos(with_programme_coordinator(query), collection))))
+    corrected = with_dean(with_study_advisor(with_named_programme(
+        with_full_programme_name(correct_typos(with_programme_coordinator(query), collection)))))
     without_name = without_programme_name(corrected)
     programme_name_left_out = without_name != corrected
     question = as_the_apply_question(without_name)
-    retrieval = with_english_proficiency(with_credit_point_terms(question))
+    retrieval = with_study_plan_terms(with_english_proficiency(with_credit_point_terms(question)))
     pipeline_log.step(pipeline_log.REWRITE, "REWRITE (before the search)", [
         f"before (as asked)        : {query!r}",
         f"after, for the model     : {question!r}" + ("" if question != query else "   (unchanged)"),

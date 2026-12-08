@@ -492,12 +492,22 @@ _DANGLING_AVAILABLE = re.compile(
     re.IGNORECASE)
 
 
-def _strip_urls_from_text(answer: str) -> str:
-    """Removes URLs from the answer text; "Source: <url>" lines stay (they become chips)."""
+_LINK_ONLY_LINE = re.compile(r"^\s*<?(?P<url>https?://[^\s<>]+?)>?[.,;]?\s*$")
+
+
+def _strip_urls_from_text(answer: str, context: str = "") -> str:
+    """Removes URLs from the answer text; "Source: <url>" lines stay (they become chips). A line that
+    is only a link which the context contains word for word (e.g. the module handbook on PORTA, which
+    is no crawled page and so gets no chip of its own) becomes such a "Source: <url>" line."""
     lines = []
     for line in answer.split("\n"):
         if _SOURCE_LINE.match(line):
             lines.append(line)
+            continue
+        only = _LINK_ONLY_LINE.match(line)
+        if only and context and only.group("url") in context:
+            logger.info("URL guard: link from the context kept as a source line: %r", only.group("url")[:160])
+            lines.append(f"Source: {only.group('url')}")
             continue
         cleaned = _MARKDOWN_LINK.sub(lambda m: m.group(1), line)
         cleaned = _BARE_URL.sub(_drop_bare_url, cleaned)
@@ -917,7 +927,7 @@ def answer_question(
         answer = _strip_false_acknowledgment_of_user_details(answer, question)
         answer = _ensure_mandatory_module_list_complete(question, hits, answer)
         answer = _expand_semester_abbreviations(answer)
-        answer = _strip_urls_from_text(answer)
+        answer = _strip_urls_from_text(answer, "\n".join(hit.text for hit in hits))
         prompt_text = chat_prompt.as_text()
         pipeline_log.step(pipeline_log.ANSWER, "ANSWER",
                           ["model's answer:", *raw_answer.splitlines(), "", *grounding, "",

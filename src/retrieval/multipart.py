@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from src.api.schemas import SourceHit
+from src.retrieval.rewrite import with_study_plan_terms
 from src.prompts.prompts import (
     SUBQUESTION_NOT_ANSWERED,
     ChatPrompt,
@@ -727,6 +728,7 @@ def grounded_lines(text: str, support: str, dropped: list[str] | None = None, qu
 
 
 _EMAIL_OR_URL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|https?://\S+")
+_ONLY_URL = re.compile(r"<?https?://\S+?>?[.,;]?")
 
 
 def _verified_details(item: str, support: str) -> bool:
@@ -745,7 +747,10 @@ def _without_empty_lead_ins(lines: list[str]) -> list[str]:
     out = []
     for i, line in enumerate(lines):
         following = next((x for x in lines[i + 1:] if x.strip()), "")
-        if line.rstrip().endswith(":") and not _LIST_MARKER.match(line) and not _LIST_MARKER.match(following):
+        # a line that is only a link is what the lead-in introduces ("... at the following link:" + URL,
+        # 2026-12-08: the module handbook answer lost both and came back empty)
+        if line.rstrip().endswith(":") and not _LIST_MARKER.match(line) and not _LIST_MARKER.match(following) \
+                and not _ONLY_URL.fullmatch(following.strip()):
             line = " ".join(_SENTENCE_BOUNDARY.split(line)[:-1]).strip()
             if not line:
                 continue
@@ -864,7 +869,9 @@ def retrieve_contexts(
     fallback_hits (the whole-question retrieval) instead of getting their own pass.
     message: the whole message, to name the programme in a vague item's search (search_text)."""
     for i, sq in enumerate(sub_questions):
-        query = search_text(sq.text, message)
+        # the study-plan rewrite (src/retrieval/rewrite.py) is search-only, so it is applied here too:
+        # the whole question's search text does not reach the sub-questions
+        query = with_study_plan_terms(search_text(sq.text, message))
         if query != sq.text:
             logger.info("[multipart 2/5] Q%s searched as %r", sq.label, query)
         hits = list(retrieve_fn(query, k)) if i < max_sub_questions else list(fallback_hits)
