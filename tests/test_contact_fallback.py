@@ -52,8 +52,7 @@ def _not_covered():
 
 def _ask(outcomes):
     with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
-         patch("src.api.routes.ask.ensure_ingested"), \
-         patch("src.api.routes.ask.correct_typos", side_effect=lambda q, c: q), \
+         patch("src.retrieval.rewrite.correct_typos", side_effect=lambda q, c: q), \
          patch("src.api.routes.ask.answer_question", return_value=_not_covered()):
         return TestClient(app).post("/api/ask", json={"query": "What is the cafeteria menu?",
                                                       "answer_outcomes": outcomes}).json()

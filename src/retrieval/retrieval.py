@@ -560,9 +560,19 @@ class ChromaKeywordRetriever(BaseRetriever):
             node = TextNode(id_=doc_id, text=text, metadata=metadata or {})
             scored_nodes.append(NodeWithScore(node=node, score=float(match_strength)))
         scored_nodes.sort(key=lambda n: n.score, reverse=True)
-        scored_nodes = diverse_candidates(scored_nodes, self._similarity_top_k)
-        logger.info("score_node (keyword leg, %d node(s)):%s", len(scored_nodes), _format_scored_nodes(scored_nodes))
-        return scored_nodes
+        kept = diverse_candidates(scored_nodes, self._similarity_top_k)
+        pipeline_log.step(
+            pipeline_log.KEYWORD_SEARCH,
+            f"KEYWORD SEARCH (words of the question in the chunk text) - {len(scored_nodes)} chunk(s) found, "
+            f"{time.monotonic() - started:.2f}s",
+            [f"query: {query_bundle.query_str!r}",
+             f"keywords: {keywords}",
+             f"score = how often the keywords occur in the chunk: higher = better "
+             f"(the best {len(kept)} go to step 4, the first {min(len(kept), pipeline_log.SHOWN_CHUNKS)} are shown)"]
+            + [pipeline_log.chunk_line(i, f"score {n.score:>3.0f}", n.node.metadata, n.node.get_content())
+               for i, n in enumerate(kept[:pipeline_log.SHOWN_CHUNKS], 1)],
+        )
+        return kept
 
 
 _CANDIDATE_OVERFETCH = 3
@@ -601,6 +611,7 @@ class VectorDistanceTaggingRetriever(BaseRetriever):
         super().__init__()
 
     def _retrieve(self, query_bundle: QueryBundle) -> list[NodeWithScore]:
+        started = time.monotonic()
         nodes = diverse_candidates(self._inner.retrieve(query_bundle), self._top_k)
         for node in nodes:
             # ChromaVectorStore encodes similarity as exp(-distance); invert it
@@ -670,6 +681,19 @@ def _rerank_nodes(question: str, nodes: list[NodeWithScore], top_n: int) -> list
         kept.append(NodeWithScore(node=node.node, score=float(score)))
         if len(kept) == top_n:
             break
+    kept_ids = {n.node.node_id for n in kept}
+    pipeline_log.step(
+        pipeline_log.RERANK,
+        f"RERANK (cross-encoder {settings.reranker_model}) - {len(pairs)} candidate(s), best {len(kept)} kept, "
+        f"{time.monotonic() - started:.2f}s",
+        [f"question: {question!r}",
+         "score = how well the chunk answers the question, read together with it: higher = better "
+         "(KEPT = goes to step 6; one chunk per dedupe key, at most "
+         f"{settings.max_augmented_hits} augmented e-mail Q&A)"]
+        + [pipeline_log.chunk_line(i, f"score {float(score):>6.2f}", node.node.metadata, node.node.get_content(),
+                                   mark="KEPT" if node.node.node_id in kept_ids else "")
+           for i, (node, score) in enumerate(reranked, 1)],
+    )
     return kept
 
 
@@ -863,9 +887,6 @@ def answer_question(
         answer = _strip_fabricated_amounts(hits, answer)
         answer = _strip_fabricated_ects_conversion(answer)
         answer = _strip_false_acknowledgment_of_user_details(answer, question)
-        # The mandatory-module guard rebuilds the WHOLE answer, so it only runs for single
-        # questions; the grace-period guard checks the whole-question rank-#1 hit.
-        answer = _ensure_related_entry_facts_included(answer, general_hits)
         answer = without_other_groups(answer, question)
         answer = _expand_semester_abbreviations(answer)
         answer = _strip_urls_from_text(answer)

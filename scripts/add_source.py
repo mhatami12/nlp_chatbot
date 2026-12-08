@@ -58,7 +58,8 @@ def main():
                                       scope=entry.get("scope"), note=entry.get("note"),
                                       label=entry.get("label"), contact_name=entry.get("contact_name"),
                                       questions=tuple(entry.get("questions") or ()),
-                                      exclude_sections=tuple(entry.get("exclude_sections") or ())),
+                                      exclude_sections=tuple(entry.get("exclude_sections") or ()),
+                                      stop_at=entry.get("stop_at")),
                             response)
     if doc is None:
         sys.exit("no text could be extracted (or its stop_at heading is missing)")

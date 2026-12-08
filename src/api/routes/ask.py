@@ -19,6 +19,7 @@ from src.retrieval.multipart import (
 )
 from src.retrieval.follow_up import standalone_question
 from src.retrieval.retrieval import EmptyCollectionError, _chat, answer_question
+from src.retrieval.rewrite import rewrite_query
 from src.retrieval.spelling import correct_typos
 from src.services.contact_fallback import FALLBACK, answer_outcome, fallback_reason, with_fallback
 from src.services.default_contact import with_default_contact
@@ -224,27 +225,18 @@ def _answer(query: str, k: int, history: list[dict] | None = None,
             categories_used=["calculator"],
         )
     else:
-        started = time.monotonic()
-        try:
-            ensure_ingested(collection, settings.data_dir)
-            logger.info("Knowledge base check (ensure_ingested) took %.2fs", time.monotonic() - started)
-        except FileNotFoundError as exc:
-            logger.error("Automatic ingestion failed: %s", exc)
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-
+        # the knowledge base is checked once at startup (main.py, check_knowledge_base)
         # a follow-up ("and for the winter semester?") becomes a standalone question with the chat
         resolved = standalone_question(query, history, _chat)
-        # typos and "NLP" first, so that e.g. "apply for Natural Langeage Processing" is recognised below
-        corrected_query = with_full_programme_name(correct_typos(resolved, collection))
-        english_query = with_english_proficiency_terms(corrected_query)
-        if english_query != corrected_query:
-            logger.info("English requirement asked with the page's words: %r -> %r", corrected_query, english_query)
-        retrieval_query = without_programme_name(english_query)
-        programme_name_left_out = retrieval_query != english_query
-        if programme_name_left_out:
-            logger.info("Programme name after 'apply' left out: %r -> %r", english_query, retrieval_query)
+        rewritten = rewrite_query(resolved, collection)
+        retrieval_query = rewritten.question
+        programme_name_left_out = rewritten.programme_name_left_out
+        # "english requirements": searched with the proof-of-English page's own words
+        search_query = with_english_proficiency_terms(rewritten.retrieval)
+        if search_query != rewritten.retrieval:
+            logger.info("English requirement searched with the page's words: %r -> %r", rewritten.retrieval, search_query)
         try:
-            result = answer_question(collection, retrieval_query, k, search_query=rewritten.retrieval)
+            result = answer_question(collection, retrieval_query, k, search_query=search_query)
         except EmptyCollectionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -300,7 +292,7 @@ def with_outcome(response: AskResponse, nothing_covered: bool, previous: list[st
                                        "answer": with_fallback(response.answer, nothing_covered)})
 
 
-@router.post("/ask", response_model=AskResponse)
+@router.post("/ask", response_model=AskResponse, dependencies=[Depends(limit_questions)])
 def ask(request: AskRequest) -> AskResponse:
     logger.info(
         "Received /ask request: query=%r k=%d use_category_filter=%s",
