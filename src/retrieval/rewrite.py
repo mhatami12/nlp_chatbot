@@ -101,6 +101,20 @@ def with_english_proficiency(query: str) -> str:
                                query, count=1)
 
 
+# "What does the MOI certificate have to contain?" (2026-12-14, request 155332b4): "certificate ...
+# must contain" found the medical certificate rule of the examination office, and only the first
+# chunk of the English proficiency page (whose second chunk lists TOEFL and the exemptions) reached
+# the model. A Medium of Instruction letter is a question about the proof of English. Search only.
+_MEDIUM_OF_INSTRUCTION = re.compile(r"\bMOI\b|\b(?:medium|mode)[\s-]+of[\s-]+instruction\b", re.IGNORECASE)
+ENGLISH_PROOF_TERMS = "(proof of English language proficiency)"
+
+
+def with_english_proof_terms(query: str) -> str:
+    if not _MEDIUM_OF_INSTRUCTION.search(query) or "proficiency" in query.lower():
+        return query
+    return f"{query} {ENGLISH_PROOF_TERMS}"
+
+
 # "who is the head of the faculty" named the head of Faculty III (Senate page, 2026-12-08): the
 # dean's office card answers "dean", and "head of the faculty" is the dean
 _HEAD_OF_FACULTY = re.compile(r"\b(?:head|chair)\s+of\s+(?:the\s+)?faculty\b|\bfaculty\s+head\b", re.IGNORECASE)
@@ -165,7 +179,8 @@ def rewrite_query(query: str, collection: "chromadb.Collection") -> RewrittenQue
     without_name = without_programme_name(corrected)
     programme_name_left_out = without_name != corrected
     question = as_the_apply_question(without_name)
-    retrieval = with_study_plan_terms(with_english_proficiency(with_credit_point_terms(question)))
+    retrieval = with_english_proof_terms(
+        with_study_plan_terms(with_english_proficiency(with_credit_point_terms(question))))
     pipeline_log.step(pipeline_log.REWRITE, "REWRITE (before the search)", [
         f"before (as asked)        : {query!r}",
         f"after, for the model     : {question!r}" + ("" if question != query else "   (unchanged)"),

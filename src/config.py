@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     # client id), and from one IP address in total (many people may share one, e.g. in a seminar)
     rate_limit_per_minute: int = 20
     rate_limit_per_ip_per_minute: int = 300
+    # src/services/link_check.py: a chip whose link is only written in a source's text is checked
+    # before it is shown and dropped when the page does not exist (404/410)
+    check_source_links: bool = True
+    link_check_timeout_s: float = 2.0
+    link_check_cache_hours: float = 24.0
     cache_dir: Path = BASE_DIR / ".cache"
 
     model_config = {

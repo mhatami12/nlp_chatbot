@@ -205,6 +205,9 @@ All settings are environment variables prefixed with `CHATBOT_` (or lines in `.e
 | `CHATBOT_LOG_BACKUP_DAYS` | `60` | Days of log files kept |
 | `CHATBOT_RATE_LIMIT_PER_MINUTE` | `20` | Questions per minute from one browser (IP address + the web UI's `X-Client-ID`); `0` turns the limit off |
 | `CHATBOT_RATE_LIMIT_PER_IP_PER_MINUTE` | `300` | Questions per minute from one IP address in total (people sharing one, e.g. in a seminar); `0` turns it off |
+| `CHATBOT_CHECK_SOURCE_LINKS` | `true` | Check links that are only written in a source's text before they are shown as a chip; a page that does not exist (404/410) is not shown |
+| `CHATBOT_LINK_CHECK_TIMEOUT_S` | `2.0` | Timeout of one link check, in seconds; a link that cannot be checked is kept |
+| `CHATBOT_LINK_CHECK_CACHE_HOURS` | `24.0` | How long the result of a link check is reused |
 | `CHATBOT_CACHE_DIR` | `./.cache` | Downloaded models (Hugging Face cache) |
 
 ## API

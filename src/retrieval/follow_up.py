@@ -34,6 +34,8 @@ _BACK_REFERENCE = re.compile(r"\b(?:it|its|this|that|these|those|they|them|their
                              re.IGNORECASE)
 _SHORT_WORDS = 8
 
+# "gimme his phone number" was rejected the same way for "gimme" (2026-12-14)
+_REQUEST_WORDS = set(content_words("give gimme lemme wanna tell show send share provide know explain"))
 
 def looks_like_follow_up(message: str) -> bool:
     if _LEADING_CUE.match(message):
@@ -86,7 +88,7 @@ def is_faithful_rewrite(message: str, rewrite: str, history: list[dict]) -> bool
     if not rewrite or len(rewrite) > _MAX_REWRITE_CHARS:
         return False
     rewritten = set(content_words(rewrite))
-    if not set(content_words(message)) <= rewritten:
+    if not set(content_words(message)) - _REQUEST_WORDS <= rewritten:
         return False            # it dropped or changed something the user wrote
     allowed = set(content_words(message)) | set(content_words(_conversation(history)))
     return rewritten <= allowed  # nothing from outside the chat
