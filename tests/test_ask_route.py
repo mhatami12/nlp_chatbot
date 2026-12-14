@@ -356,3 +356,73 @@ def test_english_rewrite_leaves_named_tests_and_other_questions():
     for q in ("Is a Duolingo English Test accepted?", "Is TOEFL accepted?",
               "Is the programme taught in English?", "What are the admission requirements?"):
         assert with_english_proficiency_terms(q) == q
+
+
+def _answer_pointing_to_a_link(link):
+    page = "https://example.com/programme"
+    return AnswerResult(
+        answer="Information for first-year students: available on the university website.",
+        prompt="prompt",
+        sources=[SourceHit(text=f"Programme page.\n- Information for first-year students ({link})",
+                           source=page, url=page, distance=0.1)],
+    )
+
+
+def _head_returning(statuses):
+    checked = []
+
+    def head(url, **kwargs):
+        checked.append(url)
+        if isinstance(statuses[url], Exception):
+            raise statuses[url]
+        return Mock(status_code=statuses[url])
+    return head, checked
+
+
+def test_a_source_link_to_a_page_that_no_longer_exists_is_not_shown(monkeypatch):
+    # a link only written in a source's text was never opened by the crawler (2026-12-14)
+    from src.config import settings
+    from src.services.link_check import reset_cache
+    monkeypatch.setattr(settings, "check_source_links", True)
+    reset_cache()
+    gone = "https://example.com/moved-away"
+    head, checked = _head_returning({gone: 404})
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.answer_question", return_value=_answer_pointing_to_a_link(gone)), \
+         patch("src.services.link_check.requests.head", side_effect=head):
+        body = client.post("/api/ask", json={"query": "Information for first-year students?"}).json()
+
+    assert [c["url"] for c in body["cited_sources"]] == ["https://example.com/programme"]
+    assert checked == [gone]          # the page in the knowledge base itself is not checked
+
+
+def test_a_source_link_that_cannot_be_checked_is_kept(monkeypatch):
+    import requests
+    from src.config import settings
+    from src.services.link_check import reset_cache
+    monkeypatch.setattr(settings, "check_source_links", True)
+    reset_cache()
+    slow = "https://example.com/slow-server"
+    head, _ = _head_returning({slow: requests.Timeout()})
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.answer_question", return_value=_answer_pointing_to_a_link(slow)), \
+         patch("src.services.link_check.requests.head", side_effect=head):
+        body = client.post("/api/ask", json={"query": "Information for first-year students?"}).json()
+
+    assert slow in [c["url"] for c in body["cited_sources"]]
+
+
+def test_a_link_check_is_reused_and_head_refused_falls_back_to_get(monkeypatch):
+    from src.config import settings
+    from src.services.link_check import gone_links, reset_cache
+    monkeypatch.setattr(settings, "check_source_links", True)
+    reset_cache()
+    url = "https://example.com/no-head"
+    head, checked = _head_returning({url: 405})
+    with patch("src.services.link_check.requests.head", side_effect=head), \
+         patch("src.services.link_check.requests.get", return_value=Mock(status_code=404)) as get:
+        assert gone_links([url]) == {url}
+        assert gone_links([url]) == {url}
+    assert checked == [url] and get.call_count == 1      # checked once, then taken from the cache

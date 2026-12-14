@@ -11,6 +11,8 @@ for _name, _value in {
     "CHATBOT_LLM_API_MODEL": "test-model",
     # no translation calls to a model in tests (src/ingestion/translation.py has its own tests)
     "CHATBOT_TRANSLATE_GERMAN_CHUNKS": "false",
+    # no link checks over the network in tests (src/services/link_check.py has its own tests)
+    "CHATBOT_CHECK_SOURCE_LINKS": "false",
 }.items():
     os.environ.setdefault(_name, _value)
 
