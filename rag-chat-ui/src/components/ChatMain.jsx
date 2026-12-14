@@ -223,6 +223,15 @@ function ChatMain({ t, messages, setMessages, conversationId }) {
 
   const isLoading = status === 'loading';
 
+  // The textarea is disabled while an answer loads, and a disabled element loses the focus, so
+  // after every answer the user had to click into the box again. Give it back once the answer is
+  // there, unless the user has clicked something else in the meantime (then the focus stays there).
+  useEffect(() => {
+    if (!isLoading && (document.activeElement === document.body || document.activeElement === null)) {
+      inputRef.current?.focus();
+    }
+  }, [isLoading]);
+
   return (
     <main className={`main${isEmpty ? '' : ' chat-active'}`}>
       {isEmpty && (

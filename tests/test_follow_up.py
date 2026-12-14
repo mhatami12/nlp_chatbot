@@ -60,3 +60,21 @@ def test_only_the_last_five_exchanges_are_used():
         history += [{"role": "user", "text": f"question {i}"}, {"role": "assistant", "text": f"answer {i}"}]
     prompt = build_rewrite_prompt("and that?", history).user
     assert "question 2" not in prompt and f"question {8 - MAX_TURNS}" in prompt and "answer 7" in prompt
+
+
+def test_a_follow_up_may_leave_out_the_words_that_only_ask():
+    # 2026-12-14: "please give me his phone number" was rewritten to "What is the phone number of
+    # ...?" and rejected for dropping "give", so it was searched on its own
+    history = [{"role": "user", "text": "who is head of nlp"},
+               {"role": "assistant", "text": "The head of the programme is Prof. Dr. Example."}]
+    chat, _ = _chat_replying("What is the phone number of Prof. Dr. Example?")
+    assert standalone_question("please give me his phone number", history, chat) == \
+        "What is the phone number of Prof. Dr. Example?"
+    for message in ["gimme his phone number", "can you share his phone number?"]:
+        chat, _ = _chat_replying("What is the phone number of Prof. Dr. Example?")
+        assert standalone_question(message, history, chat) == "What is the phone number of Prof. Dr. Example?"
+    # the words that carry the question still have to stay
+    chat, _ = _chat_replying("What is the email of Prof. Dr. Example?")
+    assert standalone_question("please give me his phone number", history, chat) == \
+        "please give me his phone number"
+
