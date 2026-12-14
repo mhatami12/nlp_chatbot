@@ -49,14 +49,19 @@ def limit_questions(request: Request) -> None:
 
     client = request.client.host if request.client else "unknown"
     client_id = request.headers.get(CLIENT_ID_HEADER, "")
-    browser = f"{client}|{client_id}" if _VALID_CLIENT_ID.match(client_id) else client
+    valid_id = bool(_VALID_CLIENT_ID.match(client_id))
+    browser = f"{client}|{client_id}" if valid_id else client
+    logged_id = client_id if valid_id else ("invalid" if client_id else "none")
+    logger.info("Client: ip=%s client_id=%s", client, logged_id)
 
     ip_limit = settings.rate_limit_per_ip_per_minute
     if ip_limit > 0 and not limiter.allow(f"ip:{client}", ip_limit):
-        logger.warning("Rate limit: %s sent more than %d questions within a minute", client, ip_limit)
+        logger.warning("Too many questions (429): ip=%s sent more than %d within a minute (per IP limit)",
+                       client, ip_limit)
         raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL)
 
     limit = settings.rate_limit_per_minute
     if limit > 0 and not limiter.allow(f"browser:{browser}", limit):
-        logger.warning("Rate limit: browser %s sent more than %d questions within a minute", browser, limit)
+        logger.warning("Too many questions (429): ip=%s client_id=%s sent more than %d within a minute "
+                       "(per browser limit)", client, logged_id, limit)
         raise HTTPException(status_code=429, detail=RATE_LIMIT_DETAIL)

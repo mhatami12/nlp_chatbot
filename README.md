@@ -275,6 +275,10 @@ KEPT   1. score   6.83 | /en/studies/application-admission/... | Application: ..
 | 7 PROMPT | the full prompt | - |
 | 8 ANSWER | the model's answer, the sentences the grounding check dropped, the final answer | - |
 
+Before the steps, `Client: ip=... client_id=...` names who asked (the web UI's `X-Client-ID`;
+`none` without one), and a question over the rate limit is logged as `Too many questions (429)`
+with the same ip and client id. `grep <client_id>` shows every question of one browser.
+
 Every line of a step starts with the request id, so one request can be read completely, also
 when the lines of many requests are mixed under load. The HTTP calls to ChromaDB and vLLM are not
 logged line by line (only failures):
