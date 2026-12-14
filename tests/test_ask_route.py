@@ -125,7 +125,6 @@ def test_ask_links_the_source_the_answer_came_from_not_just_the_top_ranked_chunk
     assert response.json()["primary_source"]["url"] == "https://example.com/study-plan.pdf"
 
 
-
 def test_multipart_answer_has_no_chip_for_the_whole_answer():
     # every item of a multi-part answer carries its own "Source:" line; the extra chip under
     # the whole answer pointed at whichever item scored best (the German course PDF)
@@ -194,7 +193,6 @@ def test_ask_cites_every_page_the_answer_comes_from():
     # primary_source (the page holding most of the answer) first, then the other page
     assert [s["url"] for s in body["cited_sources"]] == ["https://example.com/faq", "https://example.com/application"]
     assert body["cited_sources"][0] == body["primary_source"]
-
 
 
 def test_ask_single_page_answer_has_one_cited_source():
@@ -356,6 +354,43 @@ def test_english_rewrite_leaves_named_tests_and_other_questions():
     for q in ("Is a Duolingo English Test accepted?", "Is TOEFL accepted?",
               "Is the programme taught in English?", "What are the admission requirements?"):
         assert with_english_proficiency_terms(q) == q
+
+
+def test_the_ip_and_the_client_id_of_every_question_are_logged(caplog):
+    import logging
+
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()), \
+         caplog.at_level(logging.INFO, logger="src.api.rate_limit"):
+        client.post("/api/ask", json={"query": "What is the answer?"}, headers={"X-Client-ID": "abcd1234ef"})
+        client.post("/api/ask", json={"query": "What is the answer?"})
+        client.post("/api/ask", json={"query": "What is the answer?"}, headers={"X-Client-ID": "bad id!"})
+
+    assert [r.getMessage() for r in caplog.records if r.name == "src.api.rate_limit"] == [
+        "Client: ip=testclient client_id=abcd1234ef",
+        "Client: ip=testclient client_id=none",
+        "Client: ip=testclient client_id=invalid",
+    ]
+
+
+def test_too_many_questions_from_one_browser_are_logged_with_its_ip_and_client_id(caplog, monkeypatch):
+    import logging
+
+    from src.config import settings
+    monkeypatch.setattr(settings, "rate_limit_per_minute", 2)
+    client = TestClient(app)
+    with patch("src.api.routes.ask.get_collection", return_value=Mock()), \
+         patch("src.api.routes.ask.answer_question", return_value=_fake_answer()), \
+         caplog.at_level(logging.INFO, logger="src.api.rate_limit"):
+        statuses = [client.post("/api/ask", json={"query": "What is the answer?"},
+                                headers={"X-Client-ID": "abcd1234ef"}).status_code for _ in range(3)]
+
+    assert statuses == [200, 200, 429]
+    warnings = [r.getMessage() for r in caplog.records
+                if r.name == "src.api.rate_limit" and r.levelno == logging.WARNING]
+    assert warnings == ["Too many questions (429): ip=testclient client_id=abcd1234ef sent more than 2 "
+                        "within a minute (per browser limit)"]
 
 
 def _answer_pointing_to_a_link(link):
