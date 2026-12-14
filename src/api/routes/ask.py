@@ -23,6 +23,7 @@ from src.retrieval.rewrite import rewrite_query
 from src.retrieval.spelling import correct_typos
 from src.services.contact_fallback import FALLBACK, answer_outcome, fallback_reason, with_fallback
 from src.services.default_contact import with_default_contact
+from src.services.link_check import gone_links
 from src.services.gpa_conversion import (
     grade_reply_as_conversion,
     is_grade_only_reply,
@@ -257,6 +258,17 @@ def _answer(query: str, k: int, history: list[dict] | None = None,
                 and settings.programme_page_url not in {c.url for c in cited_sources}):
             cited_sources.append(PrimarySource(title=settings.programme_page_url,
                                                url=settings.programme_page_url, category="programs"))
+        # a link only written in a source's text was never opened by the crawler: one whose page no
+        # longer exists (404) is not shown (src/services/link_check.py)
+        page_urls = {hit.url for hit in result.sources if (hit.url or "").startswith("http")}
+        to_check = [c.url for c in cited_sources] + ([primary_source.url] if primary_source else [])
+        gone = gone_links([url for url in to_check if url not in page_urls])
+        if gone:
+            logger.info("Source links dropped, the page does not exist (404/410): %s", sorted(gone))
+            cited_sources = [c for c in cited_sources if c.url not in gone]
+            if primary_source and primary_source.url in gone:
+                primary_source = None
+        logger.info("Source links shown: %s", [c.url for c in cited_sources])
         # the question matched nothing: add the study advisor (data_sources.yaml
         # "default contact", see src/services/default_contact.py) so the user has someone to ask
         answer = with_default_contact(result.answer) if nothing_covered else with_degree_note(query, result.answer)
