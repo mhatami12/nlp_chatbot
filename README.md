@@ -274,7 +274,7 @@ KEPT   1. score   6.83 | /en/studies/application-admission/... | Application: ..
 | 3 KEYWORD SEARCH | the keywords and the chunks that contain them | number of keyword matches |
 | 4 FUSION | both lists together: the candidates for the reranker | 0.8 x vector + 0.2 x keyword |
 | 5 RERANK | all candidates in the cross-encoder's order, the best 4 kept | relevance, higher = better |
-| 6 FILTER | distance threshold and category: the chunks the model gets | KEPT / DIST / CAT |
+| 6 FILTER | relevance (rerank score or distance), then category: the chunks the model gets | KEPT / REL / CAT |
 | 7 PROMPT | the full prompt | - |
 | 8 ANSWER | the model's answer, the sentences the grounding check dropped, the final answer | - |
 

@@ -959,6 +959,21 @@ def test_category_filter_still_applies_among_close_chunks():
     assert _filter_reranked_nodes([other, matching], QueryBundle("how do i apply?")) == [matching]
 
 
+def test_the_filter_step_logs_why_each_chunk_was_kept_or_dropped(caplog):
+    # 2026-12-14: step 5 kept 4 chunks, step 7 sent 1 to the model, and the log did not say why
+    import logging
+    best = _node("programs", 0.51, score=3.8)            # dropped: the question is a contact question
+    contact = _node("contact", 0.51, score=-3.6)          # kept
+    weak = _node("general", 0.53, score=-7.0)             # dropped: score and distance too low
+    with caplog.at_level(logging.INFO):
+        kept = _filter_reranked_nodes([best, contact, weak], QueryBundle("what is his phone number?"))
+    assert kept == [contact]
+    lines = [line.strip() for record in caplog.records for line in record.getMessage().splitlines()]
+    assert any("FILTER (relevance, then category) - 1 chunk(s) go to the model" in line for line in lines)
+    marks = [line.split()[0] for line in lines if ". score" in line]
+    assert marks == ["CAT", "KEPT", "REL"]
+
+
 def test_a_test_missing_from_the_accepted_list_is_answered_with_the_list():
     # 2026-11-22 "Is a Duolingo English Test accepted?" got NOT_ANSWERED; the prompt now asks for
     # a not-included sentence plus the accepted tests, and that answer must survive grounding

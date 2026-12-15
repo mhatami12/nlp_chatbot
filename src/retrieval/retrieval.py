@@ -635,7 +635,7 @@ class VectorDistanceTaggingRetriever(BaseRetriever):
             f"{time.monotonic() - started:.2f}s",
             [f"query: {query!r}",
              f"distance = cosine distance between question and chunk: lower = closer "
-             f"(above {settings.max_retrieval_distance} is dropped in step 6; all {len(nodes)} go to step 4, "
+             f"(step 6 keeps a chunk if its distance is at most {settings.confident_max_distance}; all {len(nodes)} go to step 4, "
              f"the first {min(len(nodes), pipeline_log.SHOWN_CHUNKS)} are shown)"]
             + [pipeline_log.chunk_line(i, pipeline_log.distance_text(n.node.metadata, VECTOR_DISTANCE_METADATA_KEY),
                                        n.node.metadata, n.node.get_content())
@@ -730,8 +730,39 @@ def _filter_reranked_nodes(nodes: list[NodeWithScore], query_bundle: QueryBundle
     # distant chunks and drop the one close chunk ("Is TOEFL accepted?" was filtered to
     # "admission" and lost the English proficiency page at distance 0.415, 2026-11-22)
     # relevance (cross-encoder score, or a very close vector distance) first, category filter second
-    nodes = RelevancePostprocessor().postprocess_nodes(nodes, query_bundle)
-    return CategoryFilterPostprocessor().postprocess_nodes(nodes, query_bundle)
+    relevant = RelevancePostprocessor().postprocess_nodes(nodes, query_bundle)
+    kept = CategoryFilterPostprocessor().postprocess_nodes(relevant, query_bundle)
+    _log_filter_step(nodes, relevant, kept, query_bundle.query_str)
+    return kept
+
+
+def _log_filter_step(nodes: list[NodeWithScore], relevant: list[NodeWithScore], kept: list[NodeWithScore],
+                     question: str) -> None:
+    """Step 6 of the pipeline log: for every chunk that step 5 kept, whether it goes to the model and,
+    if not, which filter dropped it. Without it, "4 kept" in step 5 and "1 chunk(s) as context" in
+    step 7 could not be explained (Simon Werner's phone number, 2026-12-14)."""
+    relevant_ids = {n.node.node_id for n in relevant}
+    kept_ids = {n.node.node_id for n in kept}
+    categories = _detect_question_categories(question)
+    lines = [f"relevance: kept when the rerank score is at least {settings.min_rerank_score} "
+             f"or the distance at most {settings.confident_max_distance}",
+             f"categories of the question: {categories or 'none (no category filter)'}"]
+    for i, n in enumerate(nodes, 1):
+        if n.node.node_id in kept_ids:
+            mark = "KEPT"
+        elif n.node.node_id in relevant_ids:
+            mark = "CAT"
+        else:
+            mark = "REL"
+        category = (n.node.metadata or {}).get("category", "-")
+        lines.append(pipeline_log.chunk_line(
+            i, f"score {(n.score or 0.0):6.2f} | "
+               f"{pipeline_log.distance_text(n.node.metadata, VECTOR_DISTANCE_METADATA_KEY)} | category {category}",
+            n.node.metadata, n.node.get_content(), mark=mark))
+    lines.append("KEPT = in the context for the model, REL = dropped: rerank score and distance too low, "
+                 "CAT = dropped: another category than the question's")
+    pipeline_log.step(pipeline_log.FILTER,
+                      f"FILTER (relevance, then category) - {len(kept)} chunk(s) go to the model", lines)
 
 
 def retrieve(
