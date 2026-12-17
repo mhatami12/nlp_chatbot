@@ -157,7 +157,7 @@ build of torch, and `docker-compose.yml` sets `CHATBOT_DEVICE=cpu`. For a GPU, s
 `docker-compose.gpu.yml` runs the query embedding and the reranking on the GPU: it builds the image
 with the CUDA build of torch, gives the container the GPU and 2 CPU cores, and sets
 `CHATBOT_DEVICE=cuda`. bge-m3 is then loaded in float16 (about 1.1 GB). vLLM on the same GPU has to
-leave room for it (`--gpu-memory-utilization 0.75` on the 11 GB 2080 Ti), since Docker cannot limit
+leave room for it (`--gpu-memory-utilization 0.7` on the 11 GB 2080 Ti; 0.75 ran out of memory under load), since Docker cannot limit
 the GPU memory of a container.
 
 ```bash
@@ -304,50 +304,12 @@ python -m pytest
 
 The tests do not contact the ChromaDB or vLLM server.
 
-## Running the test questions
-
-`loadtest/run_questions.py` sends every question of a CSV file to a running chatbot and saves each
-answer next to its question. It only needs the Python standard library.
-
-1. Start the app (see Setup or Running with Docker), or use the server URL. All questions come
-   from one IP address without a client id, so start the app with `CHATBOT_RATE_LIMIT_PER_MINUTE=0`
-   and `CHATBOT_RATE_LIMIT_PER_IP_PER_MINUTE=0` for the test (otherwise everything after the
-   20th question in a minute gets `429`).
-2. Run the script from the project root:
-
-```bash
-# local app, one question at a time
-python loadtest/run_questions.py
-
-# server, 10 questions at a time
-python loadtest/run_questions.py --url http://<server-ip>:8000 --concurrency 10
-
-# also record vLLM's GPU use while the questions run
-python loadtest/run_questions.py --url http://<server-ip>:8000 --concurrency 10 \
-    --metrics-url http://<server-ip>:8010/metrics
-```
-
-| Option | Default | Meaning |
-|---|---|---|
-| `--url` | `http://127.0.0.1:8000` | chatbot to ask |
-| `--input` | `loadtest/load_test_questions_300.csv` | CSV with a `query` column (and optionally `id`) |
-| `--output` | `loadtest/answers/answers_<date>_<time>.csv` | where the answers are saved |
-| `--concurrency` | `1` | questions sent at the same time |
-| `--timeout` | `180` | seconds to wait for one answer |
-| `--metrics-url` | none | vLLM `/metrics`; saves `<output>_gpu.csv` (requests running/waiting, KV cache use) |
-
-The output CSV has the columns `id, query, answer, sources, status, seconds, request_id`, in the
-order of the input, and the script prints a summary of the response times at the end. To see how
-an answer was produced, look up its request id in that day's log: `grep <request_id> logs/app_<date>.log`
-(local) or `grep <request_id> var/logs/app_<date>.log` (Docker).
-
 ## Useful scripts
 
 All in `scripts/`; the read-only ones never write to ChromaDB.
 
 | Script | What it does |
 |---|---|
-| `ask_walkthrough.py` | Runs `/api/ask` step by step in IPython with the real functions (hits, prompts, model replies, dropped sentences) |
 | `diagnose_retrieval.py` | Read-only: what retrieval finds for a question |
 | `diagnose_multipart_question.py` | Read-only: retrieval for every question of a multi-part message |
 | `compare_retrieval.py` | Read-only: compares retrieval between two collections |
