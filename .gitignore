@@ -31,3 +31,4 @@ eval_data/augmented/
 Library/
 # runtime data of the Docker container (chat history, logs, model cache)
 var/
+loadtest/answers/
