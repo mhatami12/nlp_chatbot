@@ -157,7 +157,7 @@ build of torch, and `docker-compose.yml` sets `CHATBOT_DEVICE=cpu`. For a GPU, s
 `docker-compose.gpu.yml` runs the query embedding and the reranking on the GPU: it builds the image
 with the CUDA build of torch, gives the container the GPU and 2 CPU cores, and sets
 `CHATBOT_DEVICE=cuda`. bge-m3 is then loaded in float16 (about 1.1 GB). vLLM on the same GPU has to
-leave room for it (`--gpu-memory-utilization 0.75` on the 11 GB 2080 Ti), since Docker cannot limit
+leave room for it (`--gpu-memory-utilization 0.7` on the 11 GB 2080 Ti; 0.75 ran out of memory under load), since Docker cannot limit
 the GPU memory of a container.
 
 ```bash
@@ -320,11 +320,11 @@ answer next to its question. It only needs the Python standard library.
 python loadtest/run_questions.py
 
 # server, 10 questions at a time
-python loadtest/run_questions.py --url http://<server-ip>:8000 --concurrency 10
+python loadtest/run_questions.py --url http://<server>:<CHATBOT_PORT> --concurrency 10
 
 # also record vLLM's GPU use while the questions run
-python loadtest/run_questions.py --url http://<server-ip>:8000 --concurrency 10 \
-    --metrics-url http://<server-ip>:8010/metrics
+python loadtest/run_questions.py --url http://<server>:<CHATBOT_PORT> --concurrency 10 \
+    --metrics-url http://<vllm-server>:<vllm-port>/metrics
 ```
 
 | Option | Default | Meaning |
@@ -347,7 +347,6 @@ All in `scripts/`; the read-only ones never write to ChromaDB.
 
 | Script | What it does |
 |---|---|
-| `ask_walkthrough.py` | Runs `/api/ask` step by step in IPython with the real functions (hits, prompts, model replies, dropped sentences) |
 | `diagnose_retrieval.py` | Read-only: what retrieval finds for a question |
 | `diagnose_multipart_question.py` | Read-only: retrieval for every question of a multi-part message |
 | `compare_retrieval.py` | Read-only: compares retrieval between two collections |
