@@ -25,6 +25,9 @@ logs/
 # student emails and everything generated from them (scripts/augment_email_qa.py)
 data/*.xlsx
 eval_data/augmented/
+# Q&A built from student e-mails (scripts/ingest_manual_qa.py, scripts/compare_retrieval.py): local only
+eval_data/curated_manual_qa.yaml
+eval_data/qa_test_set.json
 
 .serena/
 
